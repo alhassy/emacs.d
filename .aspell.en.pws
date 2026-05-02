@@ -1,4 +1,4 @@
-personal_ws-1.1 en 478 
+personal_ws-1.1 en 485 
 ACSII
 AST
 ASTs
@@ -28,6 +28,7 @@ Classpath
 Componentwise
 Contrapositive
 Coq
+DIY
 DeBrujin
 DeMorgan's
 Declaratively
@@ -189,6 +190,7 @@ backticks
 bifunctor
 bijective
 boolean
+buddo
 busybodied
 calculational
 catenated
@@ -420,18 +422,22 @@ stepwise
 stringify
 subalgebras
 subclasses
+subcomponent
 subexpression
 subexpressions
 sublists
+subsegment
 subsequence
 substitutivity
 substring
+substrings
 subtasks
 subtree
 subtrees
 subtype
 subtyped
 subtyping
+subvectors
 subword
 surjective
 surjectivity
@@ -475,5 +481,6 @@ variational
 variationals
 verifications
 webscraping
+whatever's
 whitespace
 wrt
