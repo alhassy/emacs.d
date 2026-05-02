@@ -367,6 +367,7 @@ fixtures (=deforgtest=) stay in =init-test.el=.
 ;; `snap-define-relation--show-diff', and the `eval-last-sexp' advice
 ;; for eval-and-run / C-u snapshot update.
 (require 'snap)
+(require 'fortune-of-the-day)
 
 ;; `deftest' is not shipped by snap — define it as the identity fixture.
 (snap-define-fixture deftest)
@@ -19024,56 +19025,6 @@ demonstrates where the week's planning assumptions drifted."
                                 tickets-with-effort)))))
           (insert "#+end_quote\n"))))
 
-    (defvar my/cowsay-figures
-      '("actually" "alpaca" "beavis.zen" "blowfish" "bong" "bud-frogs"
-        "bunny" "cheese" "cower" "cupcake" "daemon" "default" "dragon"
-        "dragon-and-cow" "elephant" "elephant-in-snake" "eyes"
-        "flaming-sheep" "fox" "ghostbusters" "head-in" "hellokitty"
-        "kiss" "kitty" "koala" "kosh" "llama" "luke-koala"
-        "mech-and-cow" "meow" "milk" "moofasa" "moose" "mutilated"
-        "ren" "sheep" "skeleton" "small" "stegosaurus" "stimpy"
-        "supermilker" "surgery" "sus" "three-eyes" "turkey" "turtle"
-        "tux" "udder" "vader" "vader-koala" "www")
-      "Cowsay figure files to choose from in the weekly review.")
-
-    (defun my/cowsay-random-command ()
-      "Return a shell command string for fortune piped to a random cowsay figure.
-When the figure is `www', a random mood modifier (-b, -d, ...) may be appended."
-      (let ((figure (seq-random-elt my/cowsay-figures)))
-        (if (string= figure "www")
-            (let ((modifier (seq-random-elt '("" "-b" "-d" "-g" "-p" "-s" "-t" "-w" "-y"))))
-              (format "fortune | cowsay -W 60 -f www %s 2>/dev/null" modifier))
-          (format "fortune | cowsay -f %s 2>/dev/null" figure))))
-
-    (defun my/weekly-review--insert-social-reminder ()
-      "Insert the #social visibility reminder with a fortune/cowsay quote.
-Picks a random cowsay figure (and mood modifier for `www'),
-copies the result as a Slack code block (wrapped in triple
-backticks), opens the #social channel in the browser, and
-shows a reminder dialog.
-
-Implementation note: This could be done automatically via
-webhooks, however we don't want this to seem like automation;
-we want it to feel like genuine human connection!"
-      (let* ((cmd (my/cowsay-random-command))
-             (cowsay (string-trim (shell-command-to-string cmd))))
-        (cl-assert (not (string-empty-p cowsay)))
-        ;; Copy as a Slack code block (triple-backtick wrapped).
-        (kill-new (concat "```\n" cowsay "\n```"))
-
-        (when (eq system-type 'darwin)
-          ;; /Implementation note: This could be done automatically via webhooks,/
-          ;; /but we don't want automation here — we want genuine human connection!/
-          (non-blocking-message-box
-           :title "⟨1⟩ Post to #social — stay visible!"
-           :content "ASCII art copied! Paste it into #social now for a human connection!
-
-:WHY: Remote workers vanish from collective memory. A weekly post keeps you in the conversation.
-
-Share something in *#social* this week — a joke, a link, a photo, a hot take.
-Doesn't have to be profound; it just has to be /you/."
-           ;; Open #social in the browser so posting is one paste away.
-           :buttons '("Yeah, let's do it!" (browse-url my\social-channel-url))))))
 
     (defun my/weekly-review--promise-section-body ()
       "Return the body text of the current Org heading (up to the first child).
@@ -19929,7 +19880,7 @@ day. You remain focused on your most important tasks./
                   (end-of-buffer)
                   ;; Start with something light — post to #social before
                   ;; diving into the heavier reflection sections.
-                  (my/weekly-review--insert-social-reminder)
+                  (fortune-of-the-day-insert-social-reminder)
                   (my/weekly-review--insert-commit-lint)
                   (my/weekly-review--insert-l5-check)
                   (my/weekly-review--insert-weekly-promise)
