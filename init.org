@@ -11386,9 +11386,9 @@ invalid face attribute, so we omit the key entirely in that case."
       " " ;; Populated via “ display ”; but must be non-empty.
       'action (lambda (&rest args)
                 (read-only-mode -1)
-                (put-text-property my/quote-start my/quote-end 'display (my/string-fill-column-and-center 70 (my/random-quote)))
+                (put-text-property my/quote-start my/quote-end 'display (my/string-fill-column-and-center 70 (fortune-of-the-day-random-quote)))
                 (read-only-mode +1))
-      'display (format "\n%s\n" (my/string-fill-column-and-center 70 (my/random-quote)))
+      'display (format "\n%s\n" (my/string-fill-column-and-center 70 (fortune-of-the-day-random-quote)))
       'follow-link t
       :type (define-button-type 'custom-button
               ;; https://www.gnu.org/software/emacs/manual/html_node/elisp/Face-Attributes.html
@@ -11431,58 +11431,8 @@ invalid face attribute, so we omit the key entirely in that case."
                                'face '(:height 0.8 :foreground "gray50")))))))))
 
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; MY RANDOM QUOTE                                                                  ;;
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-;; TODO: When :use_body: is present, get the body but also split the body by “\n\s*-----*”, a line of at least 5 dashes.
-(defun my/org-get-title-or-body ()
-  "Get the title of an Org heading, or its body if tagged with :use_body:."
-  (interactive)
-  (save-excursion
-    (when (org-at-heading-p)
-      (let ((tags (org-get-tags))
-            (title (substring-no-properties (org-get-heading t t t t))) ;; Get clean title without keywords or tags
-            (body (progn
-                    (org-end-of-meta-data)
-                    (buffer-substring-no-properties
-                     (point)
-                     (org-end-of-subtree t t)))))
-        (if (member "use_body" tags)
-            (string-trim body)
-          title)))))
-
-
-(defun org-get-random-leaf-headline-or-body ()
-  "
-+ Org headlines that have no nested items are called `leaf nodes'.
-+ Nesting of sections does not matter.
-+ Items marked :use_body: have their body returned instead of title.
-+ Sections with children have only their children consulted, as such we can nest arbitrarily without any issues.
-+ COMMENTED-out headlines will not be considered
-"
-  (interactive)
-  (let ((headlines '()))
-    (org-map-entries
-     (lambda ()
-       (unless (org-goto-first-child) ;; Check if the heading has no children
-         (push (my/org-get-title-or-body) headlines)))
-     nil       ; no tag search, default is nil
-     nil       ; use entire buffer for search, default is nil
-     'comment) ; skip commented headlines
-    (seq-random-elt headlines)))
-
-
-(defun my/random-quote ()
-  (interactive)
-  (save-excursion
-    (save-restriction
-      ;;
-      (find-file "~/.emacs.d/quotes.org")
-      (widen)
-      (-let [quote (org-get-random-leaf-headline-or-body)]
-        (kill-buffer)
-        quote))))
+;; Random quote from Org files — see `fortune-of-the-day-random-quote'
+;; and `fortune-of-the-day-quote-files' in fortune-of-the-day.el.
 #+end_src
 
 ** my/consume-content
@@ -18023,7 +17973,7 @@ Example use: (my/insert-with-fg-colour \"pink\" \"Hello\\n\" (upcase \"world\"))
               (progn
                 (end-of-buffer)
                 (my/insert-with-fg-colour "grey" "\n\n#+begin_quote_of_the_day\n")
-                (my/insert-with-bg-colour "pink" (my/string-fill-column-and-center 70 (my/random-quote)) "\n")
+                (my/insert-with-bg-colour "pink" (my/string-fill-column-and-center 70 (fortune-of-the-day-random-quote)) "\n")
                 (my/insert-with-fg-colour "grey" "#+end_quote_of_the_day\n\n"))
               ;; Let's see some stats
               (progn
@@ -20049,7 +19999,7 @@ encountered this once and it took me a while to figure out this solution.
                  (progn
                    (end-of-buffer)
                    (my/insert-with-fg-colour "grey" "\n\n#+begin_quote_of_the_day\n")
-                   (my/insert-with-bg-colour "pink" (my/string-fill-column-and-center 70 (my/random-quote)) "\n")
+                   (my/insert-with-bg-colour "pink" (my/string-fill-column-and-center 70 (fortune-of-the-day-random-quote)) "\n")
                    (my/insert-with-fg-colour "grey" "#+end_quote_of_the_day\n\n"))
                  ;;
                  ;; Use this query to see what I've done since the last review, to get a good idea
