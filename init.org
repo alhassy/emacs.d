@@ -11377,35 +11377,12 @@ invalid face attribute, so we omit the key entirely in that case."
                        :background nil
                        :echo "Re-fetch Gerrit/Jira data for the work sections below")
      ;;
-     ;; NOTE: 'someday’ things sometimes go into my quote system so that I run into them sometime; lol likewise for things I want to remember
+     ;; NOTE: ‘someday’ things sometimes go into my quote system so that I run into them sometime; lol likewise for things I want to remember
      ;;
-     (insert "\n")
-     (setq my/quote-start (point))
-     (setq my/quote-end nil)
-     (insert-text-button
-      " " ;; Populated via “ display ”; but must be non-empty.
-      'action (lambda (&rest args)
-                (read-only-mode -1)
-                (put-text-property my/quote-start my/quote-end 'display (my/string-fill-column-and-center 70 (fortune-of-the-day-random-quote)))
-                (read-only-mode +1))
-      'display (format "\n%s\n" (my/string-fill-column-and-center 70 (fortune-of-the-day-random-quote)))
-      'follow-link t
-      :type (define-button-type 'custom-button
-              ;; https://www.gnu.org/software/emacs/manual/html_node/elisp/Face-Attributes.html
-              'face (list :foreground  "forest green" :slant 'italic)
-              'help-echo "Click to see another random quote!"))
-     (setq my/quote-end (point))
-     (insert "\n\n"))))
+     (fortune-of-the-day--agenda-insert-quote))))
 
-(defun my/string-fill-column-and-center (width str)
-  (with-temp-buffer
-    (insert str)
-    (-let [fill-column width] (fill-paragraph))
-    (center-region (point-min) (point-max))
-    (buffer-string)))
-;;
-;; Example usage:
-;; (my/string-fill-column-and-center 27 ""We don't think about sinning as you don't think about eating rotten food." ---Imam As-Sadiq")
+;; Delegate to fortune-of-the-day -- implementation lives there now.
+(defalias 'my/string-fill-column-and-center #'fortune-of-the-day--fill-and-center)
 
 (add-to-list
  'org-agenda-finalize-hook
