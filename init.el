@@ -2409,35 +2409,19 @@ invalid face attribute, so we omit the key entirely in that case."
                        :background nil
                        :echo "Re-fetch Gerrit/Jira data for the work sections below")
      ;;
-     ;; NOTE: 'someday’ things sometimes go into my quote system so that I run into them sometime; lol likewise for things I want to remember
+     ;; NOTE: ‘someday’ things sometimes go into my quote system so that I run into them sometime; lol likewise for things I want to remember
      ;;
-     (insert "\n")
-     (setq my/quote-start (point))
-     (setq my/quote-end nil)
-     (insert-text-button
-      " " ;; Populated via “ display ”; but must be non-empty.
-      'action (lambda (&rest args)
-                (read-only-mode -1)
-                (put-text-property my/quote-start my/quote-end 'display (my/string-fill-column-and-center 70 (my/random-quote)))
-                (read-only-mode +1))
-      'display (format "\n%s\n" (my/string-fill-column-and-center 70 (my/random-quote)))
-      'follow-link t
-      :type (define-button-type 'custom-button
-              ;; https://www.gnu.org/software/emacs/manual/html_node/elisp/Face-Attributes.html
-              'face (list :foreground  "forest green" :slant 'italic)
-              'help-echo "Click to see another random quote!"))
-     (setq my/quote-end (point))
-     (insert "\n\n"))))
+     (fortune-of-the-day--agenda-insert-quote))))
 
-(defun my/string-fill-column-and-center (width str)
-  (with-temp-buffer
-    (insert str)
-    (-let [fill-column width] (fill-paragraph))
-    (center-region (point-min) (point-max))
-    (buffer-string)))
 ;;
-;; Example usage:
-;; (my/string-fill-column-and-center 27 ""We don't think about sinning as you don't think about eating rotten food." ---Imam As-Sadiq")
+;; (fortune-of-the-day-random-quote) 
+;;
+(setq fortune-of-the-day-quote-files
+      '(("~/.emacs.d/quotes.org" . 20)
+        ("~/Dropbox/private-goal-getting/quotes.org" . 80)))
+
+;; Delegate to fortune-of-the-day -- implementation lives there now.
+(defalias 'my/string-fill-column-and-center #'fortune-of-the-day--fill-and-center)
 
 (add-to-list
  'org-agenda-finalize-hook
@@ -2463,58 +2447,8 @@ invalid face attribute, so we omit the key entirely in that case."
                                'face '(:height 0.8 :foreground "gray50")))))))))
 
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; MY RANDOM QUOTE                                                                  ;;
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-;; TODO: When :use_body: is present, get the body but also split the body by “\n\s*-----*”, a line of at least 5 dashes.
-(defun my/org-get-title-or-body ()
-  "Get the title of an Org heading, or its body if tagged with :use_body:."
-  (interactive)
-  (save-excursion
-    (when (org-at-heading-p)
-      (let ((tags (org-get-tags))
-            (title (substring-no-properties (org-get-heading t t t t))) ;; Get clean title without keywords or tags
-            (body (progn
-                    (org-end-of-meta-data)
-                    (buffer-substring-no-properties
-                     (point)
-                     (org-end-of-subtree t t)))))
-        (if (member "use_body" tags)
-            (string-trim body)
-          title)))))
-
-
-(defun org-get-random-leaf-headline-or-body ()
-  "
-+ Org headlines that have no nested items are called `leaf nodes'.
-+ Nesting of sections does not matter.
-+ Items marked :use_body: have their body returned instead of title.
-+ Sections with children have only their children consulted, as such we can nest arbitrarily without any issues.
-+ COMMENTED-out headlines will not be considered
-"
-  (interactive)
-  (let ((headlines '()))
-    (org-map-entries
-     (lambda ()
-       (unless (org-goto-first-child) ;; Check if the heading has no children
-         (push (my/org-get-title-or-body) headlines)))
-     nil       ; no tag search, default is nil
-     nil       ; use entire buffer for search, default is nil
-     'comment) ; skip commented headlines
-    (seq-random-elt headlines)))
-
-
-(defun my/random-quote ()
-  (interactive)
-  (save-excursion
-    (save-restriction
-      ;;
-      (find-file "~/.emacs.d/quotes.org")
-      (widen)
-      (-let [quote (org-get-random-leaf-headline-or-body)]
-        (kill-buffer)
-        quote))))
+;; Random quote from Org files — see `fortune-of-the-day-random-quote'
+;; and `fortune-of-the-day-quote-files' in fortune-of-the-day.el.
 ;; Agenda Dashboard: Buttons & Random Quote:1 ends here
 
 ;; [[file:init.org::*my/consume-content][my/consume-content:1]]
@@ -2887,7 +2821,7 @@ checks pass, returns a plist with:
                                                 (split-string end-str ":"))))
                             (+ (* 60 (0 parts)) (1 parts)))
                         ;; No range — fall back to start + Effort.
-                        (+ start (my/agenda--effort-minutes
+                        (+ start (org-agenda-gerrit--effort-minutes
                                   (org-entry-get marker "Effort"))))))
                 (push (list :heading (car item)
                             :start start :end end)
@@ -6401,56 +6335,6 @@ demonstrates where the week's planning assumptions drifted."
                                 tickets-with-effort)))))
           (insert "#+end_quote\n"))))
 
-    (defvar my/cowsay-figures
-      '("actually" "alpaca" "beavis.zen" "blowfish" "bong" "bud-frogs"
-        "bunny" "cheese" "cower" "cupcake" "daemon" "default" "dragon"
-        "dragon-and-cow" "elephant" "elephant-in-snake" "eyes"
-        "flaming-sheep" "fox" "ghostbusters" "head-in" "hellokitty"
-        "kiss" "kitty" "koala" "kosh" "llama" "luke-koala"
-        "mech-and-cow" "meow" "milk" "moofasa" "moose" "mutilated"
-        "ren" "sheep" "skeleton" "small" "stegosaurus" "stimpy"
-        "supermilker" "surgery" "sus" "three-eyes" "turkey" "turtle"
-        "tux" "udder" "vader" "vader-koala" "www")
-      "Cowsay figure files to choose from in the weekly review.")
-
-    (defun my/cowsay-random-command ()
-      "Return a shell command string for fortune piped to a random cowsay figure.
-When the figure is `www', a random mood modifier (-b, -d, ...) may be appended."
-      (let ((figure (seq-random-elt my/cowsay-figures)))
-        (if (string= figure "www")
-            (let ((modifier (seq-random-elt '("" "-b" "-d" "-g" "-p" "-s" "-t" "-w" "-y"))))
-              (format "fortune | cowsay -W 60 -f www %s 2>/dev/null" modifier))
-          (format "fortune | cowsay -f %s 2>/dev/null" figure))))
-
-    (defun my/weekly-review--insert-social-reminder ()
-      "Insert the #social visibility reminder with a fortune/cowsay quote.
-Picks a random cowsay figure (and mood modifier for `www'),
-copies the result as a Slack code block (wrapped in triple
-backticks), opens the #social channel in the browser, and
-shows a reminder dialog.
-
-Implementation note: This could be done automatically via
-webhooks, however we don't want this to seem like automation;
-we want it to feel like genuine human connection!"
-      (let* ((cmd (my/cowsay-random-command))
-             (cowsay (string-trim (shell-command-to-string cmd))))
-        (cl-assert (not (string-empty-p cowsay)))
-        ;; Copy as a Slack code block (triple-backtick wrapped).
-        (kill-new (concat "```\n" cowsay "\n```"))
-
-        (when (eq system-type 'darwin)
-          ;; /Implementation note: This could be done automatically via webhooks,/
-          ;; /but we don't want automation here — we want genuine human connection!/
-          (non-blocking-message-box
-           :title "⟨1⟩ Post to #social — stay visible!"
-           :content "ASCII art copied! Paste it into #social now for a human connection!
-
-:WHY: Remote workers vanish from collective memory. A weekly post keeps you in the conversation.
-
-Share something in *#social* this week — a joke, a link, a photo, a hot take.
-Doesn't have to be profound; it just has to be /you/."
-           ;; Open #social in the browser so posting is one paste away.
-           :buttons '("Yeah, let's do it!" (browse-url my\social-channel-url))))))
 
     (defun my/weekly-review--promise-section-body ()
       "Return the body text of the current Org heading (up to the first child).
@@ -7306,7 +7190,7 @@ day. You remain focused on your most important tasks./
                   (end-of-buffer)
                   ;; Start with something light — post to #social before
                   ;; diving into the heavier reflection sections.
-                  (my/weekly-review--insert-social-reminder)
+                  (fortune-of-the-day-insert-social-reminder)
                   (my/weekly-review--insert-commit-lint)
                   (my/weekly-review--insert-l5-check)
                   (my/weekly-review--insert-weekly-promise)
@@ -8607,7 +8491,7 @@ existing heading’s properties, children are appended at the end."
 "
   (interactive "P")
 
- (let ((default-directory my\work-dir))
+ (let ((default-directory user-emacs-directory))
     (cond
      ((equal arg '(16))
       (let ((existing (agent-shell-buffers)))
@@ -8715,6 +8599,7 @@ overlays-in END..(+END 3) to skip pandoc for code blocks."
   (setq agent-shell-header-style 'text)
 
   ;; Don't confirm when I interrupt, just stop.
+  ;; That cancels the in-flight work, including any pending tool call.
   (define-key agent-shell-mode-map (kbd "C-c C-k")
     (lambda () (interactive) (agent-shell-interrupt t)))
 
@@ -8722,6 +8607,33 @@ overlays-in END..(+END 3) to skip pandoc for code blocks."
   (setq agent-shell-tool-use-expand-by-default nil)
   (setq agent-shell-thought-process-expand-by-default nil))
 ;; Agent-Shell Buffer Cheatsheet:1 ends here
+
+;; [[file:init.org::*🔔 Notify me when Claude is waiting on a permission prompt][🔔 Notify me when Claude is waiting on a permission prompt:1]]
+(defun my/agent-shell-notify-waiting (title body)
+  "Raise an OS-level notification with TITLE and BODY, plus bell."
+  (ding)
+  (when (eq system-type 'darwin)
+    (ns-do-applescript
+     (format "display notification %S with title %S sound name \"Glass\""
+             body title))))
+
+(defun my/agent-shell-on-permission-request (event)
+  "Notify me when agent-shell fires a `permission-request' EVENT."
+  (let* ((data      (map-elt event :data))
+         (tool-call (map-elt data  :tool-call))
+         (title     (or (map-elt tool-call :title) "tool call"))
+         (buf-name  (buffer-name (current-buffer))))
+    (my/agent-shell-notify-waiting
+     (format "Claude Code waiting — %s" buf-name)
+     (format "Permission needed: %s" title))))
+
+(add-hook 'agent-shell-mode-hook
+          (defun my/agent-shell-install-permission-notifier ()
+            (agent-shell-subscribe-to
+             :shell-buffer (current-buffer)
+             :event 'permission-request
+             :on-event #'my/agent-shell-on-permission-request)))
+;; 🔔 Notify me when Claude is waiting on a permission prompt:1 ends here
 
 ;; [[file:init.org::*Done!][Done!:1]]
 (add-to-list 'default-frame-alist '(fullscreen . maximized))

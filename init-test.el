@@ -2,15 +2,19 @@
 ;; ═══════════════════════════════════════════════════════════════════
 ;; Load snap.el — shared snapshot testing infrastructure
 ;; ═══════════════════════════════════════════════════════════════════
-;; Provides: `deftestfixture', `deftest', `define-relation',
-;; `define-relation--show-diff', the `deftestfixture--registry',
-;; and the `eval-last-sexp' advice for eval-and-run / C-u update.
+;; Provides: `snap-define-fixture', `snap-define-relation',
+;; `snap-define-relation--show-diff', and the `eval-last-sexp' advice
+;; for eval-and-run / C-u snapshot update.
 (require 'snap)
+(require 'fortune-of-the-day)
+
+;; `deftest' is not shipped by snap — define it as the identity fixture.
+(snap-define-fixture deftest)
 
 ;; ── Domain-specific fixtures (not in snap.el) ──────────────────────
 
 ;;  Switches to a temp org-mode buffer, runs the body, kills the buffer even on failure.
-(deftestfixture deforgtest
+(snap-define-fixture deforgtest
   "Switch to a temporary org-mode buffer, run BODY, then kill the buffer.
 Most config-smoke tests need an org buffer with mode hooks fired —
 this fixture axes that boilerplate.  The buffer object is bound to

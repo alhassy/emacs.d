@@ -15,9 +15,10 @@
 
 # Render diagram: (progn (use-package ob-latex-as-png :ensure t)
 #                        (add-hook 'org-babel-after-execute-hook 'org-redisplay-inline-images))
-#+begin_src latex-as-png :file init-overview.png :resolution "720" :results raw value replace :exports results
+#+begin_src latex-as-png :file init-overview.png :resolution "720" :results raw value replace :exports results :tangle no
 \usepackage{smartdiagram}
 \usepackage{graphicx}
+% in 
 \vspace{1.5em}
 \centering{A literate program where the configuration \emph{is} the documentation}
 
@@ -47,6 +48,9 @@
 }} % end \resizebox + \smartdiagram
 \\{\color{white} Bye!}
 #+end_src
+
+#+RESULTS[82108194cd29e38791ac3a6d7350d692f10c1b17]:
+[[file:init-overview.png]]
 
 #+export_file_name: index
 
@@ -11380,6 +11384,13 @@ invalid face attribute, so we omit the key entirely in that case."
      ;; NOTE: ‘someday’ things sometimes go into my quote system so that I run into them sometime; lol likewise for things I want to remember
      ;;
      (fortune-of-the-day--agenda-insert-quote))))
+
+;;
+;; (fortune-of-the-day-random-quote) 
+;;
+(setq fortune-of-the-day-quote-files
+      '(("~/.emacs.d/quotes.org" . 20)
+        ("~/Dropbox/private-goal-getting/quotes.org" . 80)))
 
 ;; Delegate to fortune-of-the-day -- implementation lives there now.
 (defalias 'my/string-fill-column-and-center #'fortune-of-the-day--fill-and-center)
