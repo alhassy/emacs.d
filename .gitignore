@@ -3,6 +3,7 @@
 emacs.d/recentf
 /elpa/
 emojis/
+/init.el
 /init.elc
 speed-type/
 _minted-init/

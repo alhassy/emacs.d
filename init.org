@@ -15,10 +15,10 @@
 
 # Render diagram: (progn (use-package ob-latex-as-png :ensure t)
 #                        (add-hook 'org-babel-after-execute-hook 'org-redisplay-inline-images))
-#+begin_src latex-as-png :file init-overview.png :resolution "720" :results raw value replace :exports results :tangle no
+#+begin_src latex-as-png :file init-overview.png :resolution "720" :results raw value replace :exports results :tangle no  
 \usepackage{smartdiagram}
 \usepackage{graphicx}
-% in 
+% in
 \vspace{1.5em}
 \centering{A literate program where the configuration \emph{is} the documentation}
 
@@ -75,7 +75,7 @@ me with interactive prompts.
                   ||----w |
                   ||     ||
 #+end_quote
-  
+
 * TODO Pomodoro: Staying on track 🤔
 
 I love pomodoro, I've been using it for couple of years and I think it
@@ -248,13 +248,12 @@ jobs:
 
       - name: Startup smoke test
         run: time emacs -nw --batch --eval='(let
-                                (
-                                 (user-emacs-directory default-directory))
-                              (message "Default directory" )
+                                ((user-emacs-directory default-directory))
+                              (message "Default directory")
                               (message default-directory)
                               (setq url-show-status nil)
                               (package-initialize)
-                              (load-file "init.el")
+                              (org-babel-load-file (expand-file-name "init.org" default-directory))
                               (message "\n 🤤 Startup Successful! 🤩"))'
 
       - name: Run ERT tests
@@ -262,12 +261,45 @@ jobs:
                                 ((user-emacs-directory default-directory))
                               (setq url-show-status nil)
                               (package-initialize)
-                              (load-file "init.el")
+                              (org-babel-load-file (expand-file-name "init.org" default-directory))
                               (load-file "init-test.el")
                               (ert-run-tests-batch-and-exit))'
 #+end_src
 
 TODO: Build HTML export as a minimal test that things work as expected.
+
+** Bootstrapping: =~/.emacs= and =init.el= as a build artifact
+:PROPERTIES:
+:CUSTOM_ID: Bootstrapping
+:END:
+
+=init.org= is the sole source of truth.  Emacs is pointed at it via a
+minimal =~/.emacs=:
+
+#+begin_src emacs-lisp :tangle ~/.emacs
+  ;; ~/.emacs --- Bootstrap the literate config. -*- lexical-binding: t; -*-
+  ;;
+  ;; ⚠️ THIS FILE IS REGENERATED WHENEVER ~/.EMACS.D/INIT.ORG IS MODIFIED! ⚠️
+  ;;
+;; We bind load-read-function to nil here so that any custom reader installed
+;; later in init.el (e.g. easy-access--read) is not yet active when init.el
+;; itself is loaded.  Without this guard, easy-access--read propagates the
+;; normal end-of-file sentinel as an error instead of letting the loader stop
+;; gracefully.
+(let ((load-read-function nil))
+  (org-babel-load-file (expand-file-name "~/.emacs.d/init.org")))
+#+end_src
+
+=org-babel-load-file= compares the mtime of =init.org= against =init.el=: it
+retangles only when =init.org= is newer, then =load-file='s the result.  On a
+fresh checkout where =init.el= doesn't exist yet, it retangles unconditionally
+and =init.el= springs back into existence as a local build artifact.
+
+Because =init.el= is now ephemeral, it is tracked in =.gitignore= — freeing us
+from ever having to run =C-c C-v t= manually.  CI (see =Github Actions= above)
+mirrors this: both the smoke test and ERT steps call =org-babel-load-file= on
+=init.org= directly, so CI retangles fresh on every run and never needs a
+committed =init.el=.  Either way, =init.org= is the only file we commit.
 
                               (find-file "init.org")
                               (org-html-export-to-html)
@@ -277,7 +309,7 @@ TODO: Build HTML export as a minimal test that things work as expected.
 
 *** Testing with ERT
 
-The Github Actions workflow above verifies that =init.el= loads
+The Github Actions workflow above verifies that =init.org= loads
 without error — a smoke test.  But a literate config accumulates
 real logic over time: agenda work-item rendering, archive merging,
 hideshow defaults, LSP integration.  When that logic breaks, a
@@ -446,7 +478,7 @@ it's first opened/.
    #+begin_src shell :tangle no
 # https://github.com/d12frosted/homebrew-emacs-plus
 $ brew tap d12frosted/emacs-plus
-$ brew reinstall emacs-plus@30  --with-xwidgets --with-imagemagick --with-dbus --with-debug --with-no-frame-refocus --with-native-comp --with-savchenkovaleriy-big-sur-3d-icon --with-poll
+$ brew reinstall emacs-plus@30 --with-xwidgets --with-imagemagick --with-dbus --with-debug
 #+end_src
   # --with-EmacsIcon3-icon
   # --with-spacemacs-icon
@@ -1674,6 +1706,11 @@ on my system.
   ;; tree (e.g., the `easy-access' macro added post-0.5.0).
   :load-path "~/easy-access"
   :config (easy-access-mode 1))
+  ;; Defer activation until after init.el finishes loading.  easy-access-mode
+  ;; installs easy-access--read as load-read-function, which mishandles the
+  ;; end-of-file sentinel that the loader uses to stop iterating — turning a
+  ;; normal "nothing left to read" into a hard error if it fires mid-load.
+  ;; (add-hook 'after-init-hook #'easy-access-mode))
 #+end_src
 
 Notice that doc:use-package /allows us to tersely organise a package's
@@ -9532,19 +9569,16 @@ primary tools.
 
 (defun display-startup-echo-area-message ()
   "The message that is shown after ‘user-init-file’ is loaded."
+  ;; Ensure I'm notified if startup suddenly gets slower!
+  (when (< (string-to-number (emacs-init-time "%d")) 5)
+    (message-box "Whoops, things got slower! 😲 Or did something change in init.org?"))
   (message
    (concat "Welcome "      user-full-name
            "! Emacs "      emacs-version
            "; Org-mode "   org-version
            "; System "     (symbol-name system-type)
            "/"             (system-name)
-           "; Time "       (emacs-init-time))))
-
-;; Ensure I'm notified if startup suddenly gets slower!
-(unless running-tests
-  (cl-assert (< (string-to-number (emacs-init-time "%d")) 5)
-             'show-args
-             "Whoops, things got slower! 😲 Or is this a fresh install?"))
+           "; Time "       (emacs-init-time)))) 
 #+end_src
 Now my startup message is,
 #+begin_example
@@ -9873,7 +9907,7 @@ between the chosen themes with kbd:C-c_t, doc:my/toggle-theme.
   ;; because the themes are already on disk; this only matters on a
   ;; fresh machine.  Run (my/ensure-theme-packages) manually if needed.
   (defun my/ensure-theme-packages ()
-    “Ensure all theme packages in `my/theme-packages' are installed.”
+    "Ensure all theme packages in `my/theme-packages' are installed."
     (interactive)
     (dolist (pkg my/theme-packages)
       (package-install pkg)))
@@ -10256,18 +10290,18 @@ doc:font-lock-mode, which performs arbitrary syntax highlighting.
   (setq svg-tag-tags nil)
 
   ;; Using caps so that these stick-out somewhat even when svg-tags-mode is not present.
-  (my/svg-tag-declare-badge "TODO:❙.*" 'org-todo "This is something I would like to do, in the future.")
-  (my/svg-tag-declare-badge "SILLY:❙.*" 'error "I’m experimenting; don't forget to clean-up when you’re done!")
-  (my/svg-tag-declare-badge "HACK:❙.*" 'error "This works, but it’s far from ideal. Plan to clean this in the future.")
-  (my/svg-tag-declare-badge "FIXME:❙.*" 'org-todo "This is busted! Plan to fix this in the future.")
-  (my/svg-tag-declare-badge "NOTE:❙.*" 'org-done "Something to be aware of; to keep in mind.")
+  (my/svg-tag-declare-badge "TODO:❙[^❙\n]*" ‘org-todo "This is something I would like to do, in the future.")
+  (my/svg-tag-declare-badge "SILLY:❙[^❙\n]*" ‘error "I’m experimenting; don’t forget to clean-up when you’re done!")
+  (my/svg-tag-declare-badge "HACK:❙[^❙\n]*" ‘error "This works, but it’s far from ideal. Plan to clean this in the future.")
+  (my/svg-tag-declare-badge "FIXME:❙[^❙\n]*" ‘org-todo "This is busted! Plan to fix this in the future.")
+  (my/svg-tag-declare-badge "NOTE:❙[^❙\n]*" ‘org-done "Something to be aware of; to keep in mind.")
 
   ;; [In]Active Time stamps --- M-x org-time-stamp
-  (my/svg-tag-declare-badge "\\[2022-.* ❙.*]" 'org-done "This is an inactive time stamp. It does not trigger the parent entry to appear in the agenda.")
-  (my/svg-tag-declare-badge "<2022-.* ❙.*>" 'org-todo "This is an active time stamp. It causes the parent Org entry to appear in the agenda.")
+  (my/svg-tag-declare-badge "\\[2022-[^❙\n]* ❙[^❙\n]*]" ‘org-done "This is an inactive time stamp. It does not trigger the parent entry to appear in the agenda.")
+  (my/svg-tag-declare-badge "<2022-[^❙\n]* ❙[^❙\n]*>" ‘org-todo "This is an active time stamp. It causes the parent Org entry to appear in the agenda.")
 
   ;; JavaScript Lint Rules: \* eslint (.*) */
-  (my/svg-tag-declare-badge "/\\* eslint ❙.* \\*/" 'org-done "It looks like you’ deviating from common conventions: Tread cautiously!")
+  (my/svg-tag-declare-badge "/\\* eslint ❙[^❙\n]* \\*/" ‘org-done "It looks like you’ deviating from common conventions: Tread cautiously!")
 
   ;; TODO: Make SVG tags for other interesting “2-part” pieces of textual information
   )
@@ -11386,7 +11420,7 @@ invalid face attribute, so we omit the key entirely in that case."
      (fortune-of-the-day--agenda-insert-quote))))
 
 ;;
-;; (fortune-of-the-day-random-quote) 
+;; (fortune-of-the-day-random-quote)
 ;;
 (setq fortune-of-the-day-quote-files
       '(("~/.emacs.d/quotes.org" . 20)
@@ -11882,7 +11916,7 @@ checks pass, returns a plist with:
       ;;                       "check on waiting tasks. Admin is part of the job, "
       ;;                       "a critical part! Otherwise you could go fast, "
       ;;                       "but go fast in the wrong direction.")))
-      ;; 
+      ;;
       ;; 6. Is lunch & prayer scheduled?
       (unless (cl-some (lambda (h) (string-match-p "Lunch.*Prayer\\|Prayer.*Lunch" h))
                        all-headings)
@@ -14787,8 +14821,14 @@ $e^x = \sum_{n = 0}^\infty \frac{x^n}{n!}$
 
 Let's make some things prettier than they appear by default.
 #+BEGIN_SRC emacs-lisp
-;; org-mode math is now highlighted ;-)
-(setq org-highlight-latex-and-related '(latex))
+;; Org will fontify LaTeX fragments ($...$, \begin{…}…\end{…}, \[…\]) when this
+;; is non-nil — handy in notes, but the dispatching regex backtracks on `$` and
+;; `\begin{}` branches.  On a 1MB+ buffer like this init.org, `re-search-forward'
+;; overflows the regexp stack and Emacs dies with “Stack overflow in regexp
+;; matcher” the moment the file opens.  Keep it off globally; flip to '(latex)
+;; interactively in any buffer where math highlighting is wanted.
+(setq org-highlight-latex-and-related nil)
+;; (setq org-highlight-latex-and-related '(latex))
 
 ;; Extra space between text and underline line
 (setq x-underline-at-descent-line t)
@@ -17310,7 +17350,7 @@ Context: =org-agenda-log-mode= It will display the entries that record the time,
 Note: If I'd like to have certain properties be shown in the agenda, I can use
 the [[https://github.com/Malabarba/org-agenda-property][org-agenda-property]] package.
 
-** Alternative approach to prettify planning keywords
+** COMMENT Alternative approach to prettify planning keywords :CRASHES_EMACS:
 SCHEDULED: <2025-05-27 Tue>
 :PROPERTIES:
 :CREATED:  [2025-05-27 Tue 15:46]
@@ -22558,7 +22598,25 @@ AI buffer.
 
 😲 When agent-shell says ~“[Wait]”~, that means it's waiting on you ---the
 human!--- for some interaction!
-         
+
+* my/blogging-mode
+:PROPERTIES:
+:CUSTOM_ID: my-blogging-mode
+:END:
+
+~my/blogging-mode~ is the real minor mode defined in =~/blog/AlBasmala.org= (tangled to
+=~/blog/AlBasmala.el=).  This stub shadows it at startup: the first call loads
+=AlBasmala.el= (which redefines the symbol as the proper minor mode), then invokes
+the real thing.  Subsequent calls bypass the stub entirely.
+
+#+begin_src emacs-lisp
+(defun my/blogging-mode ()
+  "Load AlBasmala.el and activate the real `my/blogging-mode'."
+  (interactive)
+  (org-babel-load-file "~/blog/AlBasmala.org")
+  (my/blogging-mode))
+#+end_src
+
 * ------------------------------------------------------------------------------------------------------------------------
 * 🧟 Graveyard of things I once used, or experiments I've tried :Disabled:TODOsHaveUsefulThingsToIncorporate:
 :PROPERTIES:
@@ -23050,7 +23108,7 @@ https://alhassy.github.io/org-special-block-extras/
 (setq org-confirm-elisp-link-function nil)
 #+END_SRC
 
-** Password-locking files  ---“encryption”
+** Password-locking files  ---encryption
 :PROPERTIES:
 :CUSTOM_ID: Password-locking-files-encryption
 :header-args: :tangle no

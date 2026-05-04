@@ -59,13 +59,12 @@ jobs:
 
       - name: Startup smoke test
         run: time emacs -nw --batch --eval='(let
-                                (
-                                 (user-emacs-directory default-directory))
-                              (message "Default directory" )
+                                ((user-emacs-directory default-directory))
+                              (message "Default directory")
                               (message default-directory)
                               (setq url-show-status nil)
                               (package-initialize)
-                              (load-file "init.el")
+                              (org-babel-load-file (expand-file-name "init.org" default-directory))
                               (message "\n 🤤 Startup Successful! 🤩"))'
 
       - name: Run ERT tests
@@ -73,7 +72,7 @@ jobs:
                                 ((user-emacs-directory default-directory))
                               (setq url-show-status nil)
                               (package-initialize)
-                              (load-file "init.el")
+                              (org-babel-load-file (expand-file-name "init.org" default-directory))
                               (load-file "init-test.el")
                               (ert-run-tests-batch-and-exit))'
 # Github Actions:1 ends here

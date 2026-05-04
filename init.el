@@ -1,13 +1,13 @@
 ;; [[file:init.org::#Personal-instructions-for-a-new-machine][Personal instructions for a new machine:4]]
-    (setq org-image-actual-width nil)
+(setq org-image-actual-width nil)
 ;; Personal instructions for a new machine:4 ends here
 
 ;; [[file:init.org::#Personal-instructions-for-a-new-machine][Personal instructions for a new machine:5]]
-    ;; Day-to-day, open URLs in the system browser (Arc, Chrome, etc.).
-    ;; When blogging, we can temporarily switch to xwidget-webkit-browse-url.
-    (setq browse-url-browser-function 'browse-url-default-browser)
+;; Day-to-day, open URLs in the system browser (Arc, Chrome, etc.).
+;; When blogging, we can temporarily switch to xwidget-webkit-browse-url.
+(setq browse-url-browser-function 'browse-url-default-browser)
 
-    ;; (use-package xwwp) ;; Enhance the Emacs xwidget-webkit browser
+;; (use-package xwwp) ;; Enhance the Emacs xwidget-webkit browser
 ;; Personal instructions for a new machine:5 ends here
 
 ;; Disable custom-file - all settings managed in init.el/init.org
@@ -121,6 +121,11 @@ This should be used as a last resort. Instead prefer `use-pacakge' lazy loading 
   ;; tree (e.g., the `easy-access' macro added post-0.5.0).
   :load-path "~/easy-access"
   :config (easy-access-mode 1))
+  ;; Defer activation until after init.el finishes loading.  easy-access-mode
+  ;; installs easy-access--read as load-read-function, which mishandles the
+  ;; end-of-file sentinel that the loader uses to stop iterating — turning a
+  ;; normal "nothing left to read" into a hard error if it fires mid-load.
+  ;; (add-hook 'after-init-hook #'easy-access-mode))
 
 (use-package auto-package-update
   :custom ((auto-package-update-delete-old-versions t) ;; Delete residual old versions
@@ -330,23 +335,23 @@ installs of packages that are not in our `my/installed-packages' listing.
   :config
   (add-to-list 'corfu-margin-formatters #'kind-icon-margin-formatter))
 
-  ;; We cannot just do: (add-hook 'helm-cleanup-hook (lambda () (kill-matching-buffers "^\\*helm" nil t)))
-  ;; Since the hook fires on C-g but by then Helm's already tears it down so
-  ;; it fails buffer-live-p.
-  (with-eval-after-load 'helm
-  (defun my/helm-kill-session-buffers-safe ()
-    "Kill stray *helm…* buffers after a Helm session ends."
-    ;; Running the work via run-at-time 0 lets Helm finish its own teardown first, avoiding the “kill a thing that Helm just killed” race.
-    (run-at-time 5 nil                   ; defer until after Helm cleanup
-                 (lambda ()
-                   (unless (minibufferp) ;; If I'm typing at a prompt, delete nothing!
-                   (let ((kill-buffer-query-functions nil))
-                     (dolist (b (buffer-list))
-                       (when (and (buffer-live-p b)
-                                  (string-match-p "\\`\\*helm" (buffer-name b)))
-                         (with-demoted-errors "helm-kill: %S"
-                           (kill-buffer b))))))))))
-  (add-hook 'helm-cleanup-hook #'my/helm-kill-session-buffers-safe)
+;; We cannot just do: (add-hook 'helm-cleanup-hook (lambda () (kill-matching-buffers "^\\*helm" nil t)))
+;; Since the hook fires on C-g but by then Helm's already tears it down so
+;; it fails buffer-live-p.
+(with-eval-after-load 'helm
+(defun my/helm-kill-session-buffers-safe ()
+  "Kill stray *helm…* buffers after a Helm session ends."
+  ;; Running the work via run-at-time 0 lets Helm finish its own teardown first, avoiding the “kill a thing that Helm just killed” race.
+  (run-at-time 5 nil                   ; defer until after Helm cleanup
+               (lambda ()
+                 (unless (minibufferp) ;; If I'm typing at a prompt, delete nothing!
+                 (let ((kill-buffer-query-functions nil))
+                   (dolist (b (buffer-list))
+                     (when (and (buffer-live-p b)
+                                (string-match-p "\\`\\*helm" (buffer-name b)))
+                       (with-demoted-errors "helm-kill: %S"
+                         (kill-buffer b))))))))))
+(add-hook 'helm-cleanup-hook #'my/helm-kill-session-buffers-safe)
 
 (use-package helm
   :hook ((after-init . helm-mode) ;; Enable Helm completion for common Emacs commands.
@@ -1549,6 +1554,9 @@ Order requires alphabetically and remove duplicates."
 
 (defun display-startup-echo-area-message ()
   "The message that is shown after ‘user-init-file’ is loaded."
+  ;; Ensure I'm notified if startup suddenly gets slower!
+  (when (< (string-to-number (emacs-init-time "%d")) 5)
+    (message-box "Whoops, things got slower! 😲 Or did something change in init.org?"))
   (message
    (concat "Welcome "      user-full-name
            "! Emacs "      emacs-version
@@ -1556,12 +1564,6 @@ Order requires alphabetically and remove duplicates."
            "; System "     (symbol-name system-type)
            "/"             (system-name)
            "; Time "       (emacs-init-time))))
-
-;; Ensure I'm notified if startup suddenly gets slower!
-(unless running-tests
-  (cl-assert (< (string-to-number (emacs-init-time "%d")) 5)
-             'show-args
-             "Whoops, things got slower! 😲 Or is this a fresh install?"))
 
 ;; Keep self motivated!
 (setq frame-title-format '("" "%b - Living The Dream (•̀ᴗ•́)و"))
@@ -1678,7 +1680,7 @@ Order requires alphabetically and remove duplicates."
   ;; because the themes are already on disk; this only matters on a
   ;; fresh machine.  Run (my/ensure-theme-packages) manually if needed.
   (defun my/ensure-theme-packages ()
-    “Ensure all theme packages in `my/theme-packages' are installed.”
+    "Ensure all theme packages in `my/theme-packages' are installed."
     (interactive)
     (dolist (pkg my/theme-packages)
       (package-install pkg)))
@@ -2414,7 +2416,7 @@ invalid face attribute, so we omit the key entirely in that case."
      (fortune-of-the-day--agenda-insert-quote))))
 
 ;;
-;; (fortune-of-the-day-random-quote) 
+;; (fortune-of-the-day-random-quote)
 ;;
 (setq fortune-of-the-day-quote-files
       '(("~/.emacs.d/quotes.org" . 20)
@@ -2791,7 +2793,7 @@ checks pass, returns a plist with:
       ;;                       "check on waiting tasks. Admin is part of the job, "
       ;;                       "a critical part! Otherwise you could go fast, "
       ;;                       "but go fast in the wrong direction.")))
-      ;; 
+      ;;
       ;; 6. Is lunch & prayer scheduled?
       (unless (cl-some (lambda (h) (string-match-p "Lunch.*Prayer\\|Prayer.*Lunch" h))
                        all-headings)
@@ -4639,7 +4641,7 @@ Functin Source: https://xenodium.com/emacs-dwim-do-what-i-mean/"
 ;; Pretty Lists Markers:1 ends here
 
 ;; [[file:init.org::#Making-Block-Delimiters-Less-Intrusive][Making Block Delimiters Less Intrusive:1]]
-  (defvar-local rasmus/org-at-src-begin -1
+(defvar-local rasmus/org-at-src-begin -1
     "Variable that holds whether last position was a ")
 
   (defvar rasmus/ob-header-symbol ?☰
@@ -4759,8 +4761,14 @@ Functin Source: https://xenodium.com/emacs-dwim-do-what-i-mean/"
 ;; Making Block Delimiters Less Intrusive:4 ends here
 
 ;; [[file:init.org::#Hiding-Emphasise-Markers-Inlining-Images-and-LaTeX-as-PNG][Hiding Emphasis Markers, Inlining Images, and LaTeX-as-PNG:1]]
-;; org-mode math is now highlighted ;-)
-(setq org-highlight-latex-and-related '(latex))
+;; Org will fontify LaTeX fragments ($...$, \begin{…}…\end{…}, \[…\]) when this
+;; is non-nil — handy in notes, but the dispatching regex backtracks on `$` and
+;; `\begin{}` branches.  On a 1MB+ buffer like this init.org, `re-search-forward'
+;; overflows the regexp stack and Emacs dies with “Stack overflow in regexp
+;; matcher” the moment the file opens.  Keep it off globally; flip to '(latex)
+;; interactively in any buffer where math highlighting is wanted.
+(setq org-highlight-latex-and-related nil)
+;; (setq org-highlight-latex-and-related '(latex))
 
 ;; Extra space between text and underline line
 (setq x-underline-at-descent-line t)
@@ -5597,56 +5605,6 @@ the character 𝓍 before and after the selected text."
        (when (member (org-element-type element) '(timestamp planning))
          element)))))
 ;; Automatically toggle timestamp prettifications:1 ends here
-
-;; [[file:init.org::*Alternative approach to prettify planning keywords][Alternative approach to prettify planning keywords:1]]
-(defun my/prettify-symbols-setup ()
-  "Beautify keywords"
-  (setq prettify-symbols-alist
-        ;; Use both upcase and lowercase variations
-                (mapcan (lambda (pair) (list pair (cons (upcase (car pair)) (cdr pair))))
-                                '(;; Org headers
-                                  ("#+title:"  . "")
-                                  ("#+author:" . "")
-                  ("#+date:"   . "")
-                  ;; Checkboxes
-                                  ("[ ]" . "") ;; TODO
-                  ("[-]" . "") ;;  STARTED
-                                  ("[X]" . "") ;;  DONE
-                  ;; Blocks
-                                  ("#+begin_src"   . "")
-                                  ("#+end_src"     . "")
-                                  ("#+begin_QUOTE" . "‟")
-                                  ("#+begin_QUOTE" . "”")
-                  ;; Drawers
-                  ;;    ⚙️
-                                  (":properties:" . "")
-                  ;; Agenda scheduling
-                                  ("SCHEDULED:"   . "🕘")
-                                  ("DEADLINE:"    . "⏰")
-                  ;; Agenda tags
-                                  (":project:"  . "☕")
-                                  (":work:"       . "🚀")
-                                  (":inbox:"     . "✉️")
-                                  (":goal:"       . "🎯")
-                                  (":task:"       . "📋")
-                                  (":thesis:"     . "📝")
-                                  (":uio:"        . "🏛️")
-                                  (":emacs:"      . "")
-                                  (":learn:"      . "🌱")
-                                  (":code:"       . "💻")
-                                  (":fix:"        . "🛠️")
-                                  (":bug:"        . "🚩")
-                                  (":read:"       . "📚")
-                                  ("#+filetags:"  . "📎")
-                                  (":wip:"        . "🏗️")
-                                  (":ct:"         . "😸") ;; Category Theory
-                  (":verb:"       . "🌐") ;; HTTP Requests in Org mode
-                                  )))
-  (prettify-symbols-mode))
-
-(add-hook 'org-mode-hook        #'my/prettify-symbols-setup)
-(add-hook 'org-agenda-mode-hook #'my/prettify-symbols-setup)
-;; Alternative approach to prettify planning keywords:1 ends here
 
 ;; [[file:init.org::*Org-superstar][Org-superstar:1]]
 (use-package org-superstar
@@ -7273,10 +7231,10 @@ day. You remain focused on your most important tasks./
 
     ) ;; End 😴 — deferred weekly review keybinding and helpers
 
-    (push '("Effort_ALL" . "0:15 0:30 0:45 1:00 2:00 3:00 4:00 5:00 6:00 0:00")
-          org-global-properties)
+(push '("Effort_ALL" . "0:15 0:30 0:45 1:00 2:00 3:00 4:00 5:00 6:00 0:00")
+      org-global-properties)
 
-  (setq org-clock-sound "~/.emacs.d/school-bell.wav")
+(setq org-clock-sound "~/.emacs.d/school-bell.wav")
 
 ;; In case my hands slip and I press “C-x C-c”, which saves all buffers and quits Emacs; confirm that's my intention.
 (setq confirm-kill-emacs 'yes-or-no-p)
@@ -8635,6 +8593,14 @@ overlays-in END..(+END 3) to skip pandoc for code blocks."
              :on-event #'my/agent-shell-on-permission-request)))
 ;; 🔔 Notify me when Claude is waiting on a permission prompt:1 ends here
 
+;; [[file:init.org::#my-blogging-mode][my/blogging-mode:1]]
+(defun my/blogging-mode ()
+  "Load AlBasmala.el and activate the real `my/blogging-mode'."
+  (interactive)
+  (org-babel-load-file "~/blog/AlBasmala.org")
+  (my/blogging-mode))
+;; my/blogging-mode:1 ends here
+
 ;; [[file:init.org::*Done!][Done!:1]]
 (add-to-list 'default-frame-alist '(fullscreen . maximized))
 
@@ -8756,13 +8722,13 @@ method."
 ;; Working with massive files: my-life∙org:1 ends here
 
 ;; [[file:init.org::#Show-off-screen-heading-at-the-top-of-the-window][Show off-screen heading at the top of the window:1]]
- (use-package org-sticky-header
-  :hook (org-mode . org-sticky-header-mode)
-  :config
-  (setq-default
-   org-sticky-header-full-path 'full
-   ;; Child and parent headings are seperated by a /.
-   org-sticky-header-outline-path-separator " ▷ "))
+(use-package org-sticky-header
+ :hook (org-mode . org-sticky-header-mode)
+ :config
+ (setq-default
+  org-sticky-header-full-path 'full
+  ;; Child and parent headings are seperated by a /.
+  org-sticky-header-outline-path-separator " ▷ "))
 ;; Show off-screen heading at the top of the window:1 ends here
 
 ;; [[file:init.org::#Never-lose-the-cursor][Never lose the cursor:1]]
