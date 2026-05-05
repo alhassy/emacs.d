@@ -2051,19 +2051,25 @@ I enter “⌘” using a TeX input method setup below (called “Agda”).
 ;; see https://emacs.stackexchange.com/questions/299/how-can-i-run-an-async-process-in-the-background-without-popping-up-a-buffer
 #+end_src
 
-** Syncing to the System's =$PATH= :Disabled:
+** Syncing to the System's =$PATH=
 :PROPERTIES:
 :CUSTOM_ID: Syncing-to-the-System's-PATH
 :END:
 
-For one reason or another, on OS X it seems that an Emacs instance
-begun from the terminal may not inherit the terminal's environment
-variables, thus making it difficult to use utilities like ~pdflatex~
-when Org-mode attempts to produce a PDF.
+When Emacs is launched from the GUI (Dock, Spotlight, ~open~) it
+inherits the terse =launchd= environment rather than the shell's --- so
+=exec-path= lacks =/opt/homebrew/bin=, =/usr/local/bin=, and friends.
+Symptoms: ~magit-delta~ cannot find ~delta~, ~flyspell~ cannot find
+~aspell~, ~org-mode~ cannot find ~pdflatex~.
 
-#+begin_src emacs-lisp :tangle no
+We axe this by shelling out to the login shell at startup and
+copying its =PATH= (and anything else we name) back into Emacs.
+
+#+begin_src emacs-lisp :tangle init.el
 (use-package exec-path-from-shell
-      :init (exec-path-from-shell-initialize))
+  :demand t
+  :config
+  (exec-path-from-shell-initialize))
 #+end_src
 
 See the [[https://github.com/purcell/exec-path-from-shell][exec-path-from-shell]] documentation for setting other environment variables.
@@ -11591,6 +11597,9 @@ colleagues.  The blue highlight only appears after posting.
 On Mondays, gate on the weekly review — you don't get to start the week
 without reflecting on the last one."
   (interactive)
+  (require 'ts)
+  (load-file "~/fortune-of-the-day/fortune-of-the-day.el")
+  (require 'fortune-of-the-day)
   ;; 0. Monday gate: force weekly review before the week begins.
   ;;    The review is a capture buffer; when the user presses C-c C-c to
   ;;    finalise, they call my/standup again to proceed normally.
@@ -19092,7 +19101,7 @@ Fail-closed: `my/validate-week' runs first and aborts (via
 mutation, no browser navigation, no archive write.  A promise
 you cannot deliver on is worse than no promise at all."
       (interactive)
-      (my/validate-week)
+      (unless current-prefix-arg (my/validate-week))
       (let ((text (my/weekly-review--promise-cleaned-text)))
         ;; 1. Convert Org → Slack mrkdwn and copy to clipboard.
         (my/copy-as-slack text)
@@ -19212,7 +19221,7 @@ numbering across multiple calls.  Returns the final count."
                           (cl-incf n)
                           (string-remove-prefix "🔴 " (work-item-to-string item))))
           (when-let* ((hint (my/weekly-review--decentre
-                            (work-item-help-echo item))))
+                             (work-item-help-echo item))))
             (insert "   -> " hint "\n")))
         (when counter (setcar counter n))
         n))
@@ -19936,8 +19945,9 @@ day. You remain focused on your most important tasks./
                     (mapcar (lambda (y) (insert (format "%s&" y))) x)(insert "\n")) lol)
           (table-capture 1 (point-max) "&" "\n" justify min-cell-width columns)
           (buffer-substring-no-properties (point-min) (point-max)))))
-    ;;
+    ;; 
     ;; (my/pp-list-of-lists-as-table '((Abc Def "xyz") (1 1 X1) (2 4 X2) (3 9 X3) (4 16 X4)))
+    ;; 
 
     ) ;; End 😴 — deferred weekly review keybinding and helpers
 #+end_src

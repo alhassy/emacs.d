@@ -1,13 +1,13 @@
 ;; [[file:init.org::#Personal-instructions-for-a-new-machine][Personal instructions for a new machine:4]]
-(setq org-image-actual-width nil)
+    (setq org-image-actual-width nil)
 ;; Personal instructions for a new machine:4 ends here
 
 ;; [[file:init.org::#Personal-instructions-for-a-new-machine][Personal instructions for a new machine:5]]
-;; Day-to-day, open URLs in the system browser (Arc, Chrome, etc.).
-;; When blogging, we can temporarily switch to xwidget-webkit-browse-url.
-(setq browse-url-browser-function 'browse-url-default-browser)
+    ;; Day-to-day, open URLs in the system browser (Arc, Chrome, etc.).
+    ;; When blogging, we can temporarily switch to xwidget-webkit-browse-url.
+    (setq browse-url-browser-function 'browse-url-default-browser)
 
-;; (use-package xwwp) ;; Enhance the Emacs xwidget-webkit browser
+    ;; (use-package xwwp) ;; Enhance the Emacs xwidget-webkit browser
 ;; Personal instructions for a new machine:5 ends here
 
 ;; Disable custom-file - all settings managed in init.el/init.org
@@ -255,6 +255,11 @@ installs of packages that are not in our `my/installed-packages' listing.
 ;; For an approach that does not inhibit async-shell-command this way,
 ;; see https://emacs.stackexchange.com/questions/299/how-can-i-run-an-async-process-in-the-background-without-popping-up-a-buffer
 
+(use-package exec-path-from-shell
+  :demand t
+  :config
+  (exec-path-from-shell-initialize))
+
 ;; Provides only the command “restart-emacs”.
 (use-package restart-emacs
   ;; If I ever close Emacs, it's likely because I want to restart it.
@@ -335,23 +340,23 @@ installs of packages that are not in our `my/installed-packages' listing.
   :config
   (add-to-list 'corfu-margin-formatters #'kind-icon-margin-formatter))
 
-;; We cannot just do: (add-hook 'helm-cleanup-hook (lambda () (kill-matching-buffers "^\\*helm" nil t)))
-;; Since the hook fires on C-g but by then Helm's already tears it down so
-;; it fails buffer-live-p.
-(with-eval-after-load 'helm
-(defun my/helm-kill-session-buffers-safe ()
-  "Kill stray *helm…* buffers after a Helm session ends."
-  ;; Running the work via run-at-time 0 lets Helm finish its own teardown first, avoiding the “kill a thing that Helm just killed” race.
-  (run-at-time 5 nil                   ; defer until after Helm cleanup
-               (lambda ()
-                 (unless (minibufferp) ;; If I'm typing at a prompt, delete nothing!
-                 (let ((kill-buffer-query-functions nil))
-                   (dolist (b (buffer-list))
-                     (when (and (buffer-live-p b)
-                                (string-match-p "\\`\\*helm" (buffer-name b)))
-                       (with-demoted-errors "helm-kill: %S"
-                         (kill-buffer b))))))))))
-(add-hook 'helm-cleanup-hook #'my/helm-kill-session-buffers-safe)
+  ;; We cannot just do: (add-hook 'helm-cleanup-hook (lambda () (kill-matching-buffers "^\\*helm" nil t)))
+  ;; Since the hook fires on C-g but by then Helm's already tears it down so
+  ;; it fails buffer-live-p.
+  (with-eval-after-load 'helm
+  (defun my/helm-kill-session-buffers-safe ()
+    "Kill stray *helm…* buffers after a Helm session ends."
+    ;; Running the work via run-at-time 0 lets Helm finish its own teardown first, avoiding the “kill a thing that Helm just killed” race.
+    (run-at-time 5 nil                   ; defer until after Helm cleanup
+                 (lambda ()
+                   (unless (minibufferp) ;; If I'm typing at a prompt, delete nothing!
+                   (let ((kill-buffer-query-functions nil))
+                     (dolist (b (buffer-list))
+                       (when (and (buffer-live-p b)
+                                  (string-match-p "\\`\\*helm" (buffer-name b)))
+                         (with-demoted-errors "helm-kill: %S"
+                           (kill-buffer b))))))))))
+  (add-hook 'helm-cleanup-hook #'my/helm-kill-session-buffers-safe)
 
 (use-package helm
   :hook ((after-init . helm-mode) ;; Enable Helm completion for common Emacs commands.
@@ -2528,6 +2533,9 @@ or press “v l 30 RET r” to view 30 entries."
 On Mondays, gate on the weekly review — you don't get to start the week
 without reflecting on the last one."
   (interactive)
+  (require 'ts)
+  (load-file "~/fortune-of-the-day/fortune-of-the-day.el")
+  (require 'fortune-of-the-day)
   ;; 0. Monday gate: force weekly review before the week begins.
   ;;    The review is a capture buffer; when the user presses C-c C-c to
   ;;    finalise, they call my/standup again to proceed normally.
@@ -4641,7 +4649,7 @@ Functin Source: https://xenodium.com/emacs-dwim-do-what-i-mean/"
 ;; Pretty Lists Markers:1 ends here
 
 ;; [[file:init.org::#Making-Block-Delimiters-Less-Intrusive][Making Block Delimiters Less Intrusive:1]]
-(defvar-local rasmus/org-at-src-begin -1
+  (defvar-local rasmus/org-at-src-begin -1
     "Variable that holds whether last position was a ")
 
   (defvar rasmus/ob-header-symbol ?☰
@@ -6382,7 +6390,7 @@ Fail-closed: `my/validate-week' runs first and aborts (via
 mutation, no browser navigation, no archive write.  A promise
 you cannot deliver on is worse than no promise at all."
       (interactive)
-      (my/validate-week)
+      (unless current-prefix-arg (my/validate-week))
       (let ((text (my/weekly-review--promise-cleaned-text)))
         ;; 1. Convert Org → Slack mrkdwn and copy to clipboard.
         (my/copy-as-slack text)
@@ -6502,7 +6510,7 @@ numbering across multiple calls.  Returns the final count."
                           (cl-incf n)
                           (string-remove-prefix "🔴 " (work-item-to-string item))))
           (when-let* ((hint (my/weekly-review--decentre
-                            (work-item-help-echo item))))
+                             (work-item-help-echo item))))
             (insert "   -> " hint "\n")))
         (when counter (setcar counter n))
         n))
@@ -7226,15 +7234,16 @@ day. You remain focused on your most important tasks./
                     (mapcar (lambda (y) (insert (format "%s&" y))) x)(insert "\n")) lol)
           (table-capture 1 (point-max) "&" "\n" justify min-cell-width columns)
           (buffer-substring-no-properties (point-min) (point-max)))))
-    ;;
+    ;; 
     ;; (my/pp-list-of-lists-as-table '((Abc Def "xyz") (1 1 X1) (2 4 X2) (3 9 X3) (4 16 X4)))
+    ;; 
 
     ) ;; End 😴 — deferred weekly review keybinding and helpers
 
-(push '("Effort_ALL" . "0:15 0:30 0:45 1:00 2:00 3:00 4:00 5:00 6:00 0:00")
-      org-global-properties)
+    (push '("Effort_ALL" . "0:15 0:30 0:45 1:00 2:00 3:00 4:00 5:00 6:00 0:00")
+          org-global-properties)
 
-(setq org-clock-sound "~/.emacs.d/school-bell.wav")
+  (setq org-clock-sound "~/.emacs.d/school-bell.wav")
 
 ;; In case my hands slip and I press “C-x C-c”, which saves all buffers and quits Emacs; confirm that's my intention.
 (setq confirm-kill-emacs 'yes-or-no-p)
@@ -8722,13 +8731,13 @@ method."
 ;; Working with massive files: my-life∙org:1 ends here
 
 ;; [[file:init.org::#Show-off-screen-heading-at-the-top-of-the-window][Show off-screen heading at the top of the window:1]]
-(use-package org-sticky-header
- :hook (org-mode . org-sticky-header-mode)
- :config
- (setq-default
-  org-sticky-header-full-path 'full
-  ;; Child and parent headings are seperated by a /.
-  org-sticky-header-outline-path-separator " ▷ "))
+ (use-package org-sticky-header
+  :hook (org-mode . org-sticky-header-mode)
+  :config
+  (setq-default
+   org-sticky-header-full-path 'full
+   ;; Child and parent headings are seperated by a /.
+   org-sticky-header-outline-path-separator " ▷ "))
 ;; Show off-screen heading at the top of the window:1 ends here
 
 ;; [[file:init.org::#Never-lose-the-cursor][Never lose the cursor:1]]
