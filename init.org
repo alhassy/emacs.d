@@ -10825,6 +10825,67 @@ Further Reading:
 #+end_src
 
 #+begin_src emacs-lisp
+(defun my/agenda-focus-overdue-p (scheduled today-abs)
+  "Non-nil when SCHEDULED is overdue relative to TODAY-ABS.
+SCHEDULED is an Org timestamp string (or nil); TODAY-ABS is an absolute
+day number à la `org-today'.  Repeater-aware: a repeating timestamp is
+overdue only if its next occurrence on-or-after TODAY-ABS is still
+before TODAY-ABS — which, for a live repeater, never happens.
+
+══════════════════════════════════════════════════════════════════════
+ Org has THREE repeater operators.  The difference is WHEN / HOW the
+ scheduled date advances after a task is marked DONE:
+
+   +1w   ⟶ Simple repeater.  Advance the date by 1w FROM ITS
+            CURRENT VALUE (the base date), regardless of how late
+            you closed it.  Rarely what you want — if you finish a
+            weekly chore 10 days late, the next due date is still
+            the NOMINAL date, which was 3 days ago.  Instant overdue.
+
+   .+1w  ⟶ Cumulative repeater.  Advance the date by 1w FROM
+            WHEN YOU ACTUALLY MARKED IT DONE.  This is the HABIT
+            operator — `org-habit' tracks LAST_REPEATED to build
+            the consistency graph.  The whole point is that
+            completion matters: if you skip a day, you can SEE it.
+            Corollary: for tasks you never mark DONE (meetings,
+            appointments), `.+Nw' accumulates staleness forever
+            and bleeds into the Overdue section.
+
+   ++1w  ⟶ Fast-forward repeater.  Skip forward by N-week
+            multiples until the date is AFTER TODAY, regardless of
+            completion.  This is the MEETING / APPOINTMENT
+            operator — you don't mark a meeting DONE; it just
+            happens and the calendar rolls on.  ++Nw never
+            lingers in the past.
+
+ Heuristic:
+   ┌ task you ACTUALLY close each cycle (habit, chore)  → `.+Nw'
+   ├ recurring event you don't close (meeting, date)    → `++Nw'
+   └ almost never                                        → `+Nw'
+══════════════════════════════════════════════════════════════════════"
+  (and scheduled
+       (< (org-time-string-to-absolute scheduled today-abs 'future)
+          today-abs)))
+#+end_src
+
+#+begin_src emacs-lisp :tangle init-test.el
+(deftest "focus-block overdue? respects weekly repeater" [config-smoke]
+  (let ((today (calendar-absolute-from-gregorian '(5 6 2026)))) ;; Wed
+    ;; Repeater lands on today → not overdue (the PL-Hangout case).
+    (should-not
+     (my/agenda-focus-overdue-p
+      "<2025-04-16 Wed 11:30-12:30 .+1w>" today))
+    ;; Non-repeating past date → overdue.
+    (should
+     (my/agenda-focus-overdue-p "<2025-04-16 Wed 11:30-12:30>" today))
+    ;; Non-repeating future date → not overdue.
+    (should-not
+     (my/agenda-focus-overdue-p "<2027-01-01 Fri>" today))
+    ;; No SCHEDULED → not overdue.
+    (should-not (my/agenda-focus-overdue-p nil today))))
+#+end_src
+
+#+begin_src emacs-lisp
 (setq org-agenda-custom-commands
       '(("t" "My list of all TODO entries" tags-todo "-recurring-someday+LEVEL=3"
          ((org-agenda-overriding-header "\nTODOs sorted by state, priority, effort")
@@ -10921,8 +10982,16 @@ Further Reading:
           ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
           ;; Whoops, things that I've missed!                                       ;;
           ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+          ;; Recurring items (`+Nx` / `++Nx` / `.+Nx` repeaters) are excluded by the
+          ;; regexp below: `org-ql`'s `(scheduled :to today)` uses the timestamp's
+          ;; BASE date, not its repeater-rolled date — so a weekly meeting would
+          ;; appear here every day after its first occurrence.  The regexp scans
+          ;; the SCHEDULED planning line for any `+` or `++` or `.+` repeater
+          ;; token and skips it.  Net: only *non-recurring* missed items surface.
           (org-ql-block
-           '(and (not (habit)) (not (tags "Top")) (not (done)) (scheduled :to today) (not (scheduled :on today)))
+           '(and (not (habit)) (not (tags "Top")) (not (done))
+                 (scheduled :to today) (not (scheduled :on today))
+                 (not (regexp "SCHEDULED:[^\n]*[.+]?[+][0-9]+[dwmy]")))
            ((org-ql-block-header "📆 Overdue")))
 
 
@@ -10962,33 +11031,17 @@ Further Reading:
                    (org-agenda-skip-function
                     (lambda nil (org-back-to-heading t)
                       (cl-letf*
-                          (((symbol-function 'day)
-                            (lambda (org-date-string)
-                              (cl-fourth (org-parse-time-string org-date-string))))
-                           ((symbol-function 'month)
-                            (lambda (org-date-string)
-                              (cl-fifth (org-parse-time-string org-date-string))))
-                           ((symbol-function 'is-repeating)
-                            (lambda (org-date-string)
-                              (s-matches? "<[^ ]* [^ ]* [^ ]* [^ ]*\\(d\\|m\\)>"
-                                          org-date-string)))
-                           ((symbol-function 'before)
-                            (lambda (x y)
-                              (or (< (month x) (month y))
-                                  (and (= (month x) (month y)) (<= (day x) (day y))))))
-                           ((symbol-function 'at-least)
-                            (lambda (x y) (or (equal y x) (before y x))))
-                           ((symbol-function 'skip)
+                          (((symbol-function 'skip)
                             (lambda nil (save-excursion (org-end-of-subtree t) (point))))
                            (scheduled (org-entry-get (point) "SCHEDULED"))
-                           (today (org-read-date nil nil "+0d"))
+                           (today-abs (org-today))
                            (non-habit?
                             (not
                              (equal "habit"
                                     (ignore-errors
                                       (downcase (org-entry-get (point) "STYLE"))))))
                            (deadline? (org-entry-get (point) "DEADLINE"))
-                           (overdue? (not (or (not scheduled) (at-least scheduled today))))
+                           (overdue? (my/agenda-focus-overdue-p scheduled today-abs))
                            (scheduled-without-time
                             (and scheduled (not (s-matches? "<.* .* .*:.*>" scheduled)))))
                         (when
@@ -11353,87 +11406,82 @@ to refresh the agenda.
 ;; For testing:
 ;; (aql "hola" :query [(= TODO "I don't care, just show me the dashboard please")] :interactive t)
 ;;
-(cl-defun my/insert-button (label action &key (foreground "white") (background "blue") (echo "This is a custom button"))
-  "Insert a styled button at point.
+;; ── Agenda Toolbar ─────────────────────────────────────────────────
+;;
+;; Button rendering, layout, styling, and top/bottom row dedup are
+;; owned by `define-org-agenda-section' (see ~/define-org-agenda-section/).
+;; We just declare named actions with real docstrings — those
+;; docstrings surface as the buttons' help-echo tooltips.
 
-Pass =:background nil= to inherit the surrounding frame's background
-instead of painting over it --- Emacs rejects =:background nil= as an
-invalid face attribute, so we omit the key entirely in that case."
-  ;; Example Use:
-  ;; (my/insert-button "Hello" (lambda (pos) (message (format "Hello at %s" pos))) :foreground "cyan" :background nil :echo "Press me!!")
+(defun my/agenda-new-journal-entry ()
+  "I enjoy rereading my journal and reliving nice memories ᕦ( ᴼ ڡ ᴼ )ᕤ"
   (interactive)
-  ;; TODO: Use lf-define instead
-  (cl-assert (stringp label) t "my/agenda-button: First arg should be a string")
-  (cl-assert (functionp action) t "my/agenda-button: Second arg should be a lambda")
-  (let* ((face-plist (append (list :foreground foreground)
-                             (and background (list :background background))
-                             (list :slant 'italic
-                                   :weight 'bold
-                                   :box '(:line-width 2 :style released-button)))))
-    (insert-text-button
-     label
-     'action action
-     'follow-link t
-     :type (define-button-type 'custom-button
-             ;; https://www.gnu.org/software/emacs/manual/html_node/elisp/Face-Attributes.html
-             'face face-plist
-             'help-echo echo))))
+  (my/capture-journal-entry))
 
-(add-to-list
- 'org-agenda-finalize-hook
- (cl-defun my/extra-agenda-prose ()
+(defun my/agenda-tell-me-a-funny ()
+  "Smile, it's a form of charity!"
+  (interactive)
+  (message (dad-joke-get)))
 
-   (goto-char 1) ;; Sometimes this is not honoured by org-agenda, e.g., when changing state of a task
-   (when (= (point) 1) ;; i.e., only do this once, when the buffer was created.
-     (my/insert-button "New Journal Entry"
-                       (lambda (pos) (my/capture-journal-entry))
-                       :foreground "cyan"
-                       :background nil
-                       :echo "I enjoy rereading my journal and reliving nice memories ᕦ( ᴼ ڡ ᴼ )ᕤ")
-     ;; TODO:? “See all `:Work:` open loops” button?
-     (insert "\t")
-     (my/insert-button "Consume Content"
-                       (lambda (pos) (my/consume-content))
-                       :foreground "cyan" :background nil
-                       :echo "Get a random subtree from “Consume Content”")
-     (insert "\t")
-     (my/insert-button "Tell me a funny!"
-                       (lambda (pos) (message (dad-joke-get)))
-                       :foreground "cyan"
-                       :background nil
-                       :echo "Smile, it's a form of charity!")
-     (insert "\t")
-     (my/insert-button "Random WikiShia"
-                       (lambda (pos) (browse-url "https://en.wikishia.net/view/Special:Random"))
-                       :foreground "cyan"
-                       :background nil
-                       :echo "Learn, grow!")
-     (insert "\t")
-     (my/insert-button "Search" ;; TODO: As I learn more agenda search features, I'll make this into a completing-read menu?
-                       (lambda (pos) (org-agenda nil "t"))
-                       :foreground "pink"
-                       :background nil
-                       :echo "All TODOs I'd like to actually work on, so as to have a meaningful life")
-     (insert "\t")
-     (my/insert-button "Refresh Work"
-                       (lambda (pos) (org-agenda-gerrit-refresh))
-                       :foreground "orange"
-                       :background nil
-                       :echo "Re-fetch Gerrit/Jira data for the work sections below")
-     ;;
-     ;; NOTE: ‘someday’ things sometimes go into my quote system so that I run into them sometime; lol likewise for things I want to remember
-     ;;
-     (fortune-of-the-day--agenda-insert-quote))))
+(defun my/agenda-search-todos ()
+  "All TODOs I'd like to actually work on, so as to have a meaningful life."
+  (interactive)
+  (org-agenda nil "t"))
 
+(defun my/agenda-copy-to-standup ()
+  "Generate standup from today's schedule, copy to clipboard, and open #standups."
+  (interactive)
+  (my/standup-from-schedule)
+  (browse-url my\standups-channel-url))
+
+;; Button-only section: `:items' is nil, so the header never renders;
+;; the base library still collects the 'top buttons and lays them out
+;; in the top button row alongside `org-agenda-gerrit's 🔄 Refresh.
+;; `my/consume-content' is defined later in this file — its own
+;; docstring becomes the tooltip for that button.
+(define-org-agenda-section
+  :title "Agenda Toolbar"
+  :items nil
+  :buttons
+  (list
+   (list :title "New Journal Entry"
+         :action #'my/agenda-new-journal-entry
+         :location 'top)
+   (list :title "Consume Content"
+         :action #'my/consume-content
+         :location 'top)
+   (list :title "Tell me a funny!"
+         :action #'my/agenda-tell-me-a-funny
+         :location 'top)
+   (list :title "Random WikiShia"
+         :action "https://en.wikishia.net/view/Special:Random"
+         :location 'top
+         :echo "Learn, grow!")
+   (list :title "Search"
+         :action #'my/agenda-search-todos
+         :location 'top
+         :foreground-color "pink")))
+
+;; ── Random-quote header ────────────────────────────────────────────
 ;;
-;; (fortune-of-the-day-random-quote)
-;;
+;; `fortune-of-the-day' owns the hook wiring + the idempotence guard.
+;; See `fortune-of-the-day-setup-org-agenda-quote'.
+
 (setq fortune-of-the-day-quote-files
       '(("~/.emacs.d/quotes.org" . 20)
         ("~/Dropbox/private-goal-getting/quotes.org" . 80)))
 
+(fortune-of-the-day-setup-org-agenda-quote)
+
 ;; Delegate to fortune-of-the-day -- implementation lives there now.
 (defalias 'my/string-fill-column-and-center #'fortune-of-the-day--fill-and-center)
+
+;; ── Focus-line [Copy to Standup] button ────────────────────────────
+;;
+;; Unlike the toolbar above, this button is spliced into the middle
+;; of an existing line rather than into a section header — so we use
+;; the base library's public `org-agenda-section-insert-button'
+;; directly rather than a `:buttons' declaration.
 
 (add-to-list
  'org-agenda-finalize-hook
@@ -11445,22 +11493,14 @@ invalid face attribute, so we omit the key entirely in that case."
        (when (search-forward "Please focus on 𝒪𝓃𝓁𝓎 these tasks for the day!" nil t)
          (end-of-line)
          (insert "  ")
-         (my/insert-button
-          "Copy to Standup"
-          (lambda (_pos)
-            (my/standup-from-schedule)
-            (browse-url my\standups-channel-url))
-          :foreground "orange"
-          :background nil
-          :echo "Generate standup from today's schedule, copy to clipboard, and open #standups")
+         (org-agenda-section-insert-button
+          (list :title "Copy to Standup"
+                :action #'my/agenda-copy-to-standup
+                :foreground-color "orange"))
          (when my/agenda--skip-fold-and-focus
            (insert "\n"
                    (propertize "Move items: M-up/M-down    Reschedule: C-c C-s"
                                'face '(:height 0.8 :foreground "gray50")))))))))
-
-
-;; Random quote from Org files — see `fortune-of-the-day-random-quote'
-;; and `fortune-of-the-day-quote-files' in fortune-of-the-day.el.
 #+end_src
 
 ** my/consume-content
@@ -11629,7 +11669,7 @@ without reflecting on the last one."
       (org-narrow-to-subtree)
       ;; 3. Move past metadata to the first child heading
       (org-end-of-meta-data t)
-      (unless (re-search-forward "^\\*\\*\\* " nil t)
+      (unless (re-search-forward "^\\*{5} " nil t)
         (error "No child headings found under Daily Standup Planning"))
       (goto-char (match-beginning 0))
       ;; 4. Prepend today's entry; save a marker for async insertion.
