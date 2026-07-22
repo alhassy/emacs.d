@@ -57,3 +57,5 @@ _minted-*
 scratch.*
 /projects
 /.agent-shell/
+/whatsapp-session/
+/history

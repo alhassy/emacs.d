@@ -1,4 +1,4 @@
-personal_ws-1.1 en 486 
+personal_ws-1.1 en 496 
 ACSII
 AST
 ASTs
@@ -28,6 +28,7 @@ Classpath
 Componentwise
 Contrapositive
 Coq
+Customization
 DIY
 DeBrujin
 DeMorgan's
@@ -132,6 +133,7 @@ Rebase
 Reducts
 Refactorings
 Renderer
+Roundtrip
 Runnable
 SRC
 STMP
@@ -232,11 +234,13 @@ deduplicate
 definitional
 definitionaly
 deliverables
+deprioritised
 dereference
 dereferencing
 derivability
 destructor
 destructure
+destructured
 destructuring
 desugars
 deterministicly
@@ -368,6 +372,7 @@ parallelize
 parameterisation
 parenthesisation
 parsers
+parter
 pointfree
 pointwise
 polymorphism
@@ -403,6 +408,7 @@ representable
 requireds
 retrospections
 reusability
+roundtrip
 runtime
 satisfiable
 satisfication
@@ -460,6 +466,7 @@ unbundle
 unbundled
 unbundling
 uncurrying
+unhandled
 unhighlight
 uninsightful
 uninstantiated
@@ -470,8 +477,10 @@ unmodeled
 unowned
 unparenthesised
 unquotation
+unrepresentable
 unrollings
 unsatisfiable
+unstarted
 unsymmetric
 untracked
 unvisited

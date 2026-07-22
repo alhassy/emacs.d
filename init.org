@@ -281,13 +281,14 @@ minimal =~/.emacs=:
   ;;
   ;; ⚠️ THIS FILE IS REGENERATED WHENEVER ~/.EMACS.D/INIT.ORG IS MODIFIED! ⚠️
   ;;
-;; We bind load-read-function to nil here so that any custom reader installed
-;; later in init.el (e.g. easy-access--read) is not yet active when init.el
-;; itself is loaded.  Without this guard, easy-access--read propagates the
-;; normal end-of-file sentinel as an error instead of letting the loader stop
-;; gracefully.
-(let ((load-read-function nil))
-  (org-babel-load-file (expand-file-name "~/.emacs.d/init.org")))
+  ;; No `let'-binding of `load-read-function' here.  Once `easy-access-mode'
+  ;; switches it on (see init.org's `use-package easy-access' block), every
+  ;; subsequent form in init.el is read through the easy-access walker
+  ;; ---which is exactly what we want for forms like
+  ;; `(setf ("c" org-speed-commands) ...)' that rely on string-as-accessor
+  ;; syntax.  `easy-access--read' is a true drop-in for `read': 1-arg, and
+  ;; it propagates `end-of-file' via signal exactly like stock `read' does.
+  (org-babel-load-file (expand-file-name "~/.emacs.d/init.org"))
 #+end_src
 
 =org-babel-load-file= compares the mtime of =init.org= against =init.el=: it
@@ -1628,6 +1629,10 @@ repositories of developers rather than having all packages in one repository.
 ;; Make all commands of the “package” module present.
 (require 'package)
 
+;; Whenever I do  (require '𝑭)  always prefer  𝑭.el  if it is newer than the last compiled  𝑭.elc .
+;; Likewise for  (load "𝑭")  for when I'm doing incremental development!
+(setq load-prefer-newer t)
+
 ;; Internet repositories for new packages.
 (setq package-archives '(("gnu"    . "http://elpa.gnu.org/packages/")
                          ("nongnu" . "https://elpa.nongnu.org/nongnu/")
@@ -1693,12 +1698,30 @@ on my system.
 (use-package gcmh :config (gcmh-mode 1)) ;; “the Garbage Collector Magic Hack”
 
 ;; ── Shared test infrastructure ────────────────────────────────────
+;; Load from the local checkout at ~/snap/ — same reasoning as easy-access
+;; below.  Pointing `:vc' at GitHub caches a byte-compiled `.elc' under
+;; `~/.emacs.d/elpa/snap/' that silently lags the working tree: after a
+;; macro rename (e.g., `deftestfixture' → `snap-define-fixture'),
+;; `require' appears to succeed yet the new macro is void — and the error
+;; is maddeningly silent.  `:load-path' sidesteps the cached `.elc'
+;; entirely; native-comp still kicks in on demand.
+;; `~/fancy-C-x-C-e' joins the load-path here too: snap.el hard-requires
+;; `fancy-C-x-C-e', and snap loads well before that library's own setup
+;; (see the C-x C-e section) --- so its directory must be visible now.
 (use-package snap
-  :vc (:url "https://github.com/alhassy/snap"))
+  :load-path ("~/snap" "~/fancy-C-x-C-e"))
 
 ;; ── Clojure-style accessor syntax ────────────────────────────────
 ;; (:key plist), (N seq), ('sym alist), (“str” alist), (:field struct).
 ;; Must load before any code that uses the new syntax.
+;;
+;; `:config' below installs `easy-access--read' as `load-read-function'
+;; via `set-default-toplevel-value', so every form the loader reads
+;; *after* this `use-package' block ---including later parts of init.el
+;; itself--- is walked into its expanded shape.  That is exactly what we
+;; want: forms like `(setf ("c" org-speed-commands) ...)' tangled later
+;; in init.el now reach the eager macro-expander as well-formed
+;; `(setf (easy-access-lookup org-speed-commands "c") ...)' places.
 (use-package easy-access
   ;; Load from the local checkout at ~/easy-access/ — that's where we
   ;; iterate on the package.  Pointing `:vc' at GitHub pins us to the
@@ -1706,11 +1729,6 @@ on my system.
   ;; tree (e.g., the `easy-access' macro added post-0.5.0).
   :load-path "~/easy-access"
   :config (easy-access-mode 1))
-  ;; Defer activation until after init.el finishes loading.  easy-access-mode
-  ;; installs easy-access--read as load-read-function, which mishandles the
-  ;; end-of-file sentinel that the loader uses to stop iterating — turning a
-  ;; normal "nothing left to read" into a hard error if it fires mid-load.
-  ;; (add-hook 'after-init-hook #'easy-access-mode))
 #+end_src
 
 Notice that doc:use-package /allows us to tersely organise a package's
@@ -3111,12 +3129,32 @@ else that wants text centred under olivetti-mode.
 (use-package vterm
   :if (not running-tests) ;; Avoid vterm package initialization when in headless github CI
   ;; Easily paste in VTerm
-  :bind (("s-v" . vterm-yank)
-         ("M-y" . vterm-yank)))
+  :bind (:map vterm-mode-map ("s-v" . vterm-yank))
+  :hook (vterm-mode . (lambda ()
+                        ;; `override-global-mode' sits above major-mode and local maps in Emacs'
+                        ;; keymap priority order, so naive buffer-local bindings lose to it.
+                        ;; `:bind*' would win, but it writes into the global `override-global-map'
+                        ;; — clobbering M-y everywhere, not just in vterm.  Instead we prepend a
+                        ;; buffer-local entry into `emulation-mode-map-alists' (the same queue
+                        ;; `override-global-mode' uses), so we win the race locally only.
+                        (let ((m (make-sparse-keymap)))
+                          (define-key m (kbd "M-y") #'my/vterm-helm-yank)
+                          (setq-local emulation-mode-map-alists
+                                      (cons `((t . ,m))
+                                            emulation-mode-map-alists))))))
+
+(defun my/vterm-helm-yank ()
+  "Open Helm kill-ring picker; yank selected entry into vterm."
+  (interactive)
+  (let ((helm-kill-ring-actions
+         `(("Yank into vterm" . (lambda (candidate)
+                                  (with-current-buffer helm-current-buffer
+                                    (vterm-insert candidate)))))))
+    (helm-show-kill-ring)))
 
 ;; "Intelligent" switching to vterm; eg creates it if it's not open, non-intrusive windowing, saves window setup, etc.
 (use-package vterm-toggle
-    :bind* ("C-t" . vterm-toggle))
+  :bind* ("C-t" . vterm-toggle))
 #+end_src
 
 *** Shell-pop                                              :Disabled:details:
@@ -3543,6 +3581,14 @@ details and =tab= to see children items, usually.
 
 ;; Don't forget to copy/paste the delta config into the global ~/.gitconfig file.
 ;; Copy/paste this: https://github.com/dandavison/delta#get-started
+
+;; magit-delta pipes every rendered diff line through the external `delta'
+;; process. When one file has a very large diff (e.g. an auto-generated file
+;; with thousands of changed lines), this makes the status buffer open slowly.
+;; Collapsing diff sections by default means Magit never renders ---and delta
+;; never processes--- what you haven't asked to see. Expand with TAB as needed.
+(setq magit-section-initial-visibility-alist
+      '((untracked . hide) (unstaged . hide) (staged . hide)))
   #+end_src
 
 + Blame, doc:magit-blame, is super nice: The buffer gets annotations for each chunk
@@ -5618,24 +5664,41 @@ at the end of ~(message-box "hello world")~ press ~C-x C-e~ to see a greeting.
 :END:
 
 By default, Emacs Lisp's kbd:C-x_C-e shows results only in the minibuffer; near
-the bottom of the screen. Let's also have evaluation results displayed as inline
-overlays ---at the location that the user, us, is actually looking/working;
-rather than forcing their eyes to shift up&down when writing&evaluating.
+the bottom of the screen. ~fancy-C-x-C-e~ (loaded below) ships a built-in
+smart-overlay extension that shows results inline ---at the location you're
+actually looking at, not the minibuffer--- with eros-quality overlay placement:
+wide results wrap to the next line, huge results are truncated, and duration
+is configurable via ~fancy-C-x-C-e-overlay-duration~.
 
-+ kbd:C-u_C-x_C-e inserts the evaluation result at point; kbd:C-u_0_C-x_C-e does
-  so /without truncating/ lengthy output.
 + Read this [[https://karthinks.com/software/an-elisp-editing-tip/][Sweet & short blog/GIFs]] on practical uses of kbd:C-x_C-e when working with Lisp.
 
-#+begin_src emacs-lisp
-;; Evaluation Result OverlayS for Emacs Lisp
-(use-package eros :hook (after-init . eros-mode))
-#+end_src
+*** ~C-x C-e~ extensions via ~fancy-C-x-C-e~                       :ignore:
+:PROPERTIES:
+:CUSTOM_ID: fancy-C-x-C-e
+:END:
 
-# In particular, this gives us the Lisp function
-# `eros--eval-overlay', which evaluates its argument X
-# and produces an overlay of the result at position P.
-# E.g., (eros--eval-overlay "hola" (point-min))
-# Shows a momentary overlay at the first line.
+~fancy-C-x-C-e~ gives kbd:C-x_C-e a full prefix-arg ladder:
+
+| Keystroke               | Behaviour                                        |
+|-------------------------+--------------------------------------------------|
+| kbd:C-x_C-e             | Eval sexp before point, show inline overlay      |
+| kbd:C-u_0_C-x_C-e       | Eval + insert result at point                    |
+| kbd:C-u_1_C-x_C-e       | Macrostep-expand the sexp (mnemonic: expand-1)   |
+| kbd:C-u_C-u_C-x_C-e     | Eval the top-level defun containing point        |
+| kbd:C-u_C-u_C-u_C-x_C-e | Eval the whole buffer                            |
+| kbd:C-u_-_C-x_C-e       | Eval the nearest sexp to point                   |
+| kbd:C-u_-N_C-x_C-e      | Eval the enclosing list N levels up              |
+
+It also ships a built-in ~defvar~ extension: re-evaluating ~(defvar X val …)~ via
+kbd:C-x_C-e now also resets ~X~ to ~val~ immediately (kbd:C-u_C-x_C-e peeks the
+current value), plus ~eval-defun~ (kbd:C-M-x) gets the same flash + overlay.
+~M-x fancy-C-x-C-e-inspect-last-result~ pretty-prints the last result into a
+dedicated buffer for browsing large values.
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path "~/fancy-C-x-C-e")
+(require 'fancy-C-x-C-e)
+#+end_src
 
 *** COMMENT JavaScript                                            :Disabled:
 :PROPERTIES:
@@ -6902,6 +6965,42 @@ reindents after every change, making it more reliable than electric-indent-mode.
 This mode requires my Lisp forms to be well-balanced; e.g., having a missing
 parenthesis does not indent. For instance, I have a form ~F~ and I write ~(when F~
 but have not yet enclosed the final parens, I still want nice indentation. So...
+
+*** [[https://github.com/ideasman42/emacs-elisp-autofmt][Elisp Autoformat --- full pretty-printer on save]] :Disabled:
+:PROPERTIES:
+:CUSTOM_ID: Elisp-Autoformat
+:header-args: :tangle no
+:END:
+
+| Disabled: breaks all ~cl-*~ macro forms ---see [[https://codeberg.org/ideasman42/emacs-elisp-autofmt/issues/10][upstream issue #10]]. |
+
+Unlike ~format-all~'s ~emacs-lisp~ formatter (which only runs ~indent-region~
+and thus ignores blank-line density, argument alignment, and form length),
+~elisp-autofmt~ is a genuine pretty-printer: it reformats let-bindings,
+collapses redundant blank lines, and wraps long forms to a target column.
+
+Unfortunately it runs as an external Python process with no per-form escape
+hatch: it has zero awareness of ~cl-loop~'s keyword syntax (~for~, ~in~,
+~when~, ~return~, …) and formats each keyword as a standalone subform,
+exploding a compact loop like
+
+#+begin_example
+(cl-loop for tag in tags
+         when (numberp tag)
+         return tag)
+#+end_example
+
+into one-word-per-line noise.  This affects every ~cl-*~ macro
+(~cl-loop~, ~cl-do~, ~cl-do*~, …) ---not just ~cl-loop~.  There is no
+override JSON entry, no ~lisp-indent-function~ hook, and no per-form
+exclusion mechanism exposed to Emacs.  Until upstream resolves issue #10,
+the package is unusable on any codebase that touches ~cl-lib~.
+
+#+begin_src emacs-lisp :tangle no
+(use-package elisp-autofmt
+  :commands elisp-autofmt-buffer
+  :hook (emacs-lisp-mode . elisp-autofmt-mode))
+#+end_src
 
 ***  [[https://github.com/jiahaowork/el-fly-indent-mode.el][Indent Emacs Lisp on the fly]] :Disabled:Breaks_C_c_C_v_C_t:
 :PROPERTIES:
@@ -9382,7 +9481,7 @@ TODO Things to read
 + [ ] [[https://thewanderingcoder.com/2015/02/refactoring-beginning-emacs-lisp-i-adding-tests/][Refactoring “Beginning Emacs Lisp”: I: Adding Tests | Sean Miller: The Wandering Coder]]
 + [ ] [[https://thewanderingcoder.com/2015/02/refactoring-beginning-emacs-lisp-ii/][Refactoring “Beginning Emacs Lisp”: II | Sean Miller: The Wandering Coder]]
 + [ ] [[https://thewanderingcoder.com/2015/02/emacs-lisp-adding-tests-ert-runner-and-overseer/][Emacs Lisp: Adding Tests: ert-runner and overseer | Sean Miller: The Wandering Coder]]
-+ [ ] [[https://github.com/emacs-elsa/Elsa?tab=readme-ov-file][GitHub - emacs-elsa/Elsa: Emacs Lisp Static Analyzer and gradual type system.]]
++ [X] [[https://github.com/emacs-elsa/Elsa?tab=readme-ov-file][GitHub - emacs-elsa/Elsa: Emacs Lisp Static Analyzer and gradual type system.]]
 + [ ] [[https://isamert.net/2023/08/14/elisp-editing-development-tips.html#m-x-ielm][Elisp editing/development tips | isamert.net]]
 + [ ] [[https://github.com/alphapapa/emacs-package-dev-handbook?tab=readme-ov-file#debugging][@ #debugging - alphapapa/emacs-package-dev-handbook: An Emacs package development handbook. Built with Emacs, by Emacs package developers, for Emacs package developers.]]
 + [ ] [[https://200ok.ch/posts/2020-10-01_introduction_to_profiling_in_emacs.html][Introduction to profiling in Emacs]]
@@ -9454,7 +9553,8 @@ check buffers; which must be installed separately.
   :init (global-flycheck-mode)
   :config ;; There may be multiple tools; I have GHC not Stack, so let's avoid that.
   (setq-default flycheck-disabled-checkers '(haskell-stack-ghc emacs-lisp-checkdoc))
-  :custom (flycheck-display-errors-delay .3))
+  :custom (flycheck-display-errors-delay .3)
+          (flycheck-display-errors-function nil)) ;; sideline renders these; minibuffer would duplicate them
 #+end_src
 
 In an org-src block, we press ~C-c '~ to get into the language's mode where
@@ -9509,6 +9609,132 @@ Try it out:
     (flycheck-package-setup)
     (flycheck-mode +1)))
 
+#+end_src
+
+** Elsa: Emacs Lisp static analyser
+:PROPERTIES:
+:CUSTOM_ID: Elsa-Emacs-Lisp-static-analyser
+:CREATED:  [2026-06-03 Tue]
+:END:
+
+[[https://github.com/emacs-elsa/Elsa][Elsa]] is a gradual type system and static analyser for Emacs Lisp.
+It catches type mismatches, dead code, free-variable references, and
+arity errors ---without loading or running the file. Diagnostics appear
+as right-margin overlays via sideline (see next section), so the
+minibuffer stays quiet.
+
+**** One-time setup (reproduce from scratch)
+
+1. *Install Eask via npm.* Eask is the subprocess runner that gives
+   Elsa a correct load-path; the bundled ~bin/elsa~ script uses
+   ~--no-init-file~ and can't find its own dependencies otherwise.
+
+   #+begin_src sh :tangle no
+   npm install -g @emacs-eask/cli
+   #+end_src
+
+   On this machine npm lives inside the work monorepo's Gradle cache, so
+   the binary ends up at an unstable path. We symlink it to =~/.local/bin=
+   to give it a stable home:
+
+   #+begin_src sh :tangle no
+   mkdir -p ~/.local/bin
+   ln -sf "$(which eask)" ~/.local/bin/eask
+   eask --version   # should print e.g. 0.12.9
+   #+end_src
+
+2. *Create the global Eask file* at =~/.emacs.d/Eask=. This is what
+   lets ~flycheck-elsa~ run from any directory without requiring a
+   per-project ~Eask~ file:
+
+   #+begin_src sh :tangle no
+   cd ~/.emacs.d
+   # File already exists (committed); just install the dep:
+   eask install-deps
+   #+end_src
+
+   The ~Eask~ file declares ~elsa~ as the sole dependency. After
+   ~eask install-deps~, Eask downloads Elsa into its own sandbox.
+
+3. *Smoke-test from the shell*:
+
+   #+begin_src sh :tangle no
+   eask exec elsa ~/.emacs.d/init.el
+   # Should print notices/warnings; exit 0.
+   #+end_src
+
+4. *Inside Emacs*: open any ~.el~ file and run
+   ~M-x flycheck-verify-setup~. The checker ~emacs-lisp-elsa~ should
+   show "may enable: yes". The first run is slow (~10s) while Elsa
+   crawls ~subr.el~ and ~simple.el~; subsequent checks are fast because
+   results are cached.
+
+*Why two advices below?* ~flycheck-elsa~ was written for projects that
+have their own ~Eask~ file ---it disables itself if none is found, and
+sets the working directory to the project root. We override both
+behaviours: always enable, always run from =~/.emacs.d/= where our
+global ~Eask~ lives.
+
+#+begin_src emacs-lisp
+(use-package elsa :defer t)
+
+(use-package flycheck-elsa
+  :after flycheck
+  :config
+  (setq flycheck-elsa-backend 'eask)
+  ;; Always run on elisp buffers; don't require a project-local Eask file.
+  (advice-add 'flycheck-elsa--enable-p :override
+              (lambda () (not (null (buffer-file-name)))))
+  ;; Always resolve to ~/.emacs.d where our global Eask file lives.
+  (advice-add 'flycheck-elsa--working-directory :override
+              (lambda (&rest _) (expand-file-name user-emacs-directory)))
+  :hook (emacs-lisp-mode . flycheck-elsa-setup))
+
+;; Ensure eask is on exec-path (installed at ~/.local/bin via npm).
+(add-to-list 'exec-path (expand-file-name "~/.local/bin"))
+#+end_src
+
+** Sideline: inline diagnostics on the right margin
+:PROPERTIES:
+:CUSTOM_ID: Sideline-inline-diagnostics
+:CREATED:  [2026-06-03 Tue]
+:END:
+
+[[https://github.com/emacs-sideline/sideline][Sideline]] renders diagnostic messages (flycheck errors, flymake
+warnings, eldoc hints) as right-aligned overlays on the affected
+line ---no need to glance at the minibuffer or a separate error list.
+We wire up ~sideline-flycheck~ (for Elsa + other flycheck checkers)
+and ~sideline-flymake~ (for the built-in ELisp byte-compiler checker).
+
+#+begin_src emacs-lisp
+(use-package sideline
+  :init
+  (setq sideline-backends-right       '(sideline-flycheck sideline-flymake sideline-eldoc)
+        sideline-backends-right-skip-current-line t
+        sideline-order-right          'up
+        sideline-format-right         "   %s"
+        sideline-delay                0.3
+        sideline-display-backend-name nil)
+  :hook ((flycheck-mode . sideline-mode)
+         (flymake-mode  . sideline-mode)))
+
+(use-package sideline-flycheck
+  :after (sideline flycheck)
+  :hook (flycheck-mode . sideline-flycheck-setup))
+
+(use-package sideline-flymake
+  :after (sideline flymake))
+
+;; Not on MELPA ---installed via built-in package-vc from GitHub.
+;; `sideline-eldoc-hide-minibuffer' is t by default, so eldoc stays
+;; out of the minibuffer automatically once this backend is active.
+;; We eagerly require it so `sideline-eldoc' is defined before sideline
+;; first tries to call it as a backend function.
+(use-package sideline-eldoc
+  :vc (:url "https://github.com/ginqi7/sideline-eldoc.git" :rev :newest)
+  :demand t
+  :after (sideline eldoc)
+  :hook (eldoc-mode . sideline-mode))
 #+end_src
 
 * Cosmetics
@@ -10674,6 +10900,56 @@ etc directly from the view itself.
 (use-package org-ql :defer t)
 #+end_src
 
+*Sidebar ergonomics.* By default, ~org-ql-view-sidebar~ /opens/ the sidebar and
+/moves point into it/ — but invoking it a second time from inside the sidebar
+just stays there; from elsewhere, it re-selects the sidebar. We want the
+familiar toggle behaviour: one invocation opens + focuses, a second invocation
+closes.  We also want ~q~ to dismiss the sidebar from within, matching the
+convention of ~help-mode~, ~magit-status~, and friends.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'org-ql-view
+  ;; `q' closes the sidebar from within the view-list buffer.
+  (define-key org-ql-view-list-map (kbd "q") #'my/org-ql-view-sidebar-close)
+
+  (defun my/org-ql-view-sidebar-close ()
+    "Close the `org-ql-view' sidebar window, if visible."
+    (interactive)
+    (when-let* ((buf (get-buffer "*Org QL View List*"))
+                (win (get-buffer-window buf)))
+      (delete-window win)))
+
+  (defun my/org-ql-view-sidebar--toggle (orig &rest args)
+    "Make `org-ql-view-sidebar' toggle: close if already visible, else open.
+ORIG is the original `org-ql-view-sidebar'; ARGS are its keyword args."
+    (let* ((buf (get-buffer "*Org QL View List*"))
+           (win (and buf (get-buffer-window buf))))
+      (if win
+          (delete-window win)
+        (apply orig args))))
+
+  (advice-add 'org-ql-view-sidebar :around #'my/org-ql-view-sidebar--toggle))
+#+end_src
+
+We extend ~org-ql-views~ with a ~:query*~ key via ~neato.el~: when a view carries
+~:query*~ instead of ~:query~, we open a dedicated buffer and evaluate the form
+there, leaving the normal org-ql pipeline untouched for every other view.
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path (expand-file-name "~/actionable-query/core/"))
+(load-file "~/actionable-query/core/actionable-query.el")
+(load-file "~/actionable-query/core/agenda/scheduler.el")
+(load-file "~/actionable-query/core/agenda/agenda.el")
+
+
+(load-file "~/actionable-query/applications/whats-app.el")
+(load-file "~/actionable-query/applications/mail.el")
+
+;; `easy-access' is loaded earlier via `use-package' --- no second
+;; `load-file' needed.  `org-agenda-gerrit' itself loads later, in its
+;; own "Work Tools in Agenda" section below.
+#+end_src
+
 *Org-agenda is known as “filters” in other apps.* As your life gets filled up
 with tasks, finding information needs to be quick and efficient. That's where
 filters come in handy!  *Filters* are custom views for your tasks based on
@@ -10871,10 +11147,19 @@ before TODAY-ABS — which, for a live repeater, never happens.
 #+begin_src emacs-lisp :tangle init-test.el
 (deftest "focus-block overdue? respects weekly repeater" [config-smoke]
   (let ((today (calendar-absolute-from-gregorian '(5 6 2026)))) ;; Wed
-    ;; Repeater lands on today → not overdue (the PL-Hangout case).
+    ;; Repeater of any flavour lands on today → not overdue.
+    ;; The PL-Hangout case ⟨++1w⟩ is the one that originally motivated
+    ;; this predicate; ⟨.+1w⟩ and ⟨+1w⟩ are demonstrative of all three
+    ;; repeater operators rolling forward to today's exact boundary.
+    (should-not
+     (my/agenda-focus-overdue-p
+      "<2025-04-16 Wed 11:30-12:30 ++1w>" today))
     (should-not
      (my/agenda-focus-overdue-p
       "<2025-04-16 Wed 11:30-12:30 .+1w>" today))
+    (should-not
+     (my/agenda-focus-overdue-p
+      "<2025-04-16 Wed 11:30-12:30 +1w>" today))
     ;; Non-repeating past date → overdue.
     (should
      (my/agenda-focus-overdue-p "<2025-04-16 Wed 11:30-12:30>" today))
@@ -11202,12 +11487,44 @@ expanded for day-planning.")
 ;;
 ;; Alternatives: my/auto-set-selective-display-mode or (set-selective-display 1)
 #+end_src
+
+Everything *above* the ⟨ 𝒩ℴ𝓌 ⟩ current-time line is in the past, so we grey it
+out to draw the eye to what's left of the day.  An overlay (not a text
+property) keeps it cheap and self-cleaning: the agenda rebuilds the buffer on
+every refresh, taking the overlays with it.
+#+begin_src emacs-lisp
+(defface my/agenda-past-face
+  '((t :foreground "gray55"))
+  "Face dimming agenda lines that fall before the ⟨ 𝒩ℴ𝓌 ⟩ line (the past).")
+
+(add-hook
+ 'org-agenda-finalize-hook
+ (defun my/agenda--dim-past ()
+   "Grey out every line above the ⟨ 𝒩ℴ𝓌 ⟩ current-time marker --- it's the past.
+Anchored on the `𝒩ℴ𝓌' glyph from `org-agenda-current-time-string'; a no-op
+in agendas without that marker (e.g. when the now-line isn't shown today)."
+   (when (string-prefix-p "*Org Agenda" (buffer-name))
+     (save-excursion
+       (goto-char (point-min))
+       ;; The focus header sits at the top; dim only *after* it, so the
+       ;; header/buttons keep their normal colour.
+       (when (search-forward "𝒪𝓃𝓁𝓎 these tasks for the day!" nil t)
+         (let ((start (line-beginning-position 2)))   ; first row under the header
+           (when (search-forward "𝒩ℴ𝓌" nil t)
+             (let ((now (line-beginning-position))
+                   (ov  nil))
+               (when (> now start)
+                 (setq ov (make-overlay start now))
+                 (overlay-put ov 'face 'my/agenda-past-face)
+                 (overlay-put ov 'evaporate t)))))))))
+ 91)  ;; after `my/agenda--fold-and-focus' (depth 90)
+#+end_src
 Goal: I'm focusing on keeping my agenda view from getting too lengthy.
 
 A scheduled-for-today item with no time-block (“any time ≈ no time”) is a
 task I've deferred the hardest decision on — /when/.  Rather than burn
 calories eyeballing the calendar, press ~S~ on the agenda line and let
-=org-agenda-gerrit-next-free-slot= find the next free 1-hour slot
+=actionable-query-next-free-slot= find the next free 1-hour slot
 (rolling forward across days if today is full).  One keystroke, zero
 cognitive load.
 
@@ -11229,14 +11546,24 @@ weekend.  Failure across the full 14-day horizon signals a
 #+begin_src emacs-lisp
 (defun my/agenda-schedule-first-free-hour ()
   "Schedule the agenda item at point into the next free 1-hour slot.
-Delegates to `org-agenda-gerrit-next-free-slot', which searches today
+Delegates to `actionable-query-next-free-slot', which searches today
 first then rolls forward up to 14 days.  Spillover beyond today pops a
 non-blocking dialog so you can reshuffle if you'd rather keep the
 task on today's plate."
   (interactive)
-  (org-agenda-schedule nil (org-agenda-gerrit-next-free-slot 60)))
+  (org-agenda-schedule nil (actionable-query-next-free-slot 60)))
+
+(defun my/agenda-schedule-first-free-hour-today ()
+  "Schedule the agenda item at point into the next free 1-hour slot TODAY.
+Delegates to `actionable-query-next-free-slot-today', which never rolls
+forward --- if today is full it signals a `user-error' nudging you to
+triage today's calendar (or use `S' to spill to a later day)."
+  (interactive)
+  (org-agenda-schedule nil (actionable-query-next-free-slot-today 60)))
 
 (with-eval-after-load 'org-agenda
+  ;; `s' = squeeze into today; `S' = spill forward up to 14 days if today's full.
+  (define-key org-agenda-mode-map (kbd "s") #'my/agenda-schedule-first-free-hour-today)
   (define-key org-agenda-mode-map (kbd "S") #'my/agenda-schedule-first-free-hour))
 #+end_src
 
@@ -11372,14 +11699,42 @@ to refresh the agenda.
 
 #+begin_src emacs-lisp
 ;; Jump straight to my 𝓪genda dashboard ---no dispatch menu please!
+;;
+;; `C-c a' goes through `actionable-query-open-view' so the
+;; view-filtering in `daily-agenda-engine' picks up `"daily"' — sections
+;; scoped to `:view "daily"' render here, universal sections (the toolbar)
+;; render everywhere, and the org-ql sections stay *out* of `t' and `x'
+;; agenda views.  The engine splices them into the agenda buffer via
+;; `org-agenda-finalize-hook'.
+(load-file "~/actionable-query/core/actionable-query.el")
+(require 'daily-agenda-engine)
+(actionable-query-define-view
+ :name        "daily"
+ :description "The daily focus dashboard (wraps C-c a)"
+ :open        (lambda ()
+                (org-agenda nil "a")
+                (when org-super-agenda-mode
+                  (org-super-agenda-mode -1)
+                  (org-agenda-redo))))
+
 (bind-key
  "C-c a"
  (defun my/org-agenda ()
    (interactive)
-   (org-agenda nil "a")
-   (when org-super-agenda-mode
-     (org-super-agenda-mode -1)
-     (org-agenda-redo))))
+   ;;   (org-agenda nil "a")
+   ;;   (when org-super-agenda-mode
+   ;;     (org-super-agenda-mode -1)
+   ;;     (org-agenda-redo))
+   (actionable-query-open-view "daily")))
+
+;; `C-c d' --- the new one-buffer dashboard (~/actionable-query/applications/dashboard.el),
+;; splicing Email/RSS/Gerrit-Jira/org-ql sections via `actionable-query-defview'.
+;; Autoloaded --- `dashboard.el' eagerly pulls in actionable-mail, RSS,
+;; org-ql, and the whole org-agenda-gerrit package, so we defer all of
+;; that to first invocation rather than paying for it on every startup.
+(autoload 'dashboard "~/actionable-query/applications/dashboard.el"
+  "Open (or refresh) the *Dashboard* buffer." t)
+(bind-key "C-c d" #'dashboard)
 
 ;; I want the following to happen whenever I do “g” or “/” in the agenda.
 (add-hook 'org-agenda-finalize-hook
@@ -11409,7 +11764,7 @@ to refresh the agenda.
 ;; ── Agenda Toolbar ─────────────────────────────────────────────────
 ;;
 ;; Button rendering, layout, styling, and top/bottom row dedup are
-;; owned by `define-org-agenda-section' (see ~/define-org-agenda-section/).
+;; owned by `defquery' (see ~/defquery/).
 ;; We just declare named actions with real docstrings — those
 ;; docstrings surface as the buttons' help-echo tooltips.
 
@@ -11439,7 +11794,8 @@ to refresh the agenda.
 ;; in the top button row alongside `org-agenda-gerrit's 🔄 Refresh.
 ;; `my/consume-content' is defined later in this file — its own
 ;; docstring becomes the tooltip for that button.
-(define-org-agenda-section
+(load-file "~/actionable-query/core/actionable-query.el")
+(defquery
   :title "Agenda Toolbar"
   :items nil
   :buttons
@@ -11463,24 +11819,32 @@ to refresh the agenda.
          :foreground-color "pink")))
 
 ;; ── Random-quote header ────────────────────────────────────────────
-;;
-;; `fortune-of-the-day' owns the hook wiring + the idempotence guard.
-;; See `fortune-of-the-day-setup-org-agenda-quote'.
 
 (setq fortune-of-the-day-quote-files
       '(("~/.emacs.d/quotes.org" . 20)
         ("~/Dropbox/private-goal-getting/quotes.org" . 80)))
 
-(fortune-of-the-day-setup-org-agenda-quote)
+(load-file "~/fortune-of-the-day/fortune-of-the-day.el")
+
+(add-to-list 'org-agenda-finalize-hook
+  (lambda ()
+    (let ((inhibit-read-only t))
+      (fortune :kind 'quote :style '(centered-text 70) :insert-as-clickable t))))
 
 ;; Delegate to fortune-of-the-day -- implementation lives there now.
 (defalias 'my/string-fill-column-and-center #'fortune-of-the-day--fill-and-center)
+
+;; The #social post-reminder (`wr--insert-social-reminder' and its
+;; `wr--browse-social-channel' helper) used to live here, but it is purely
+;; weekly-review machinery, so it moved to WR.org.  The general utilities it
+;; leans on --- `fortune' (above) and `non-blocking-message-box' --- stay
+;; here and load eagerly, so WR.el can call them.
 
 ;; ── Focus-line [Copy to Standup] button ────────────────────────────
 ;;
 ;; Unlike the toolbar above, this button is spliced into the middle
 ;; of an existing line rather than into a section header — so we use
-;; the base library's public `org-agenda-section-insert-button'
+;; the base library's public `actionable-query-insert-button'
 ;; directly rather than a `:buttons' declaration.
 
 (add-to-list
@@ -11493,7 +11857,7 @@ to refresh the agenda.
        (when (search-forward "Please focus on 𝒪𝓃𝓁𝓎 these tasks for the day!" nil t)
          (end-of-line)
          (insert "  ")
-         (org-agenda-section-insert-button
+         (actionable-query-insert-button
           (list :title "Copy to Standup"
                 :action #'my/agenda-copy-to-standup
                 :foreground-color "orange"))
@@ -11501,6 +11865,188 @@ to refresh the agenda.
            (insert "\n"
                    (propertize "Move items: M-up/M-down    Reschedule: C-c C-s"
                                'face '(:height 0.8 :foreground "gray50")))))))))
+#+end_src
+
+** Daily Agenda: org-ql sections
+:PROPERTIES:
+:CREATED:  [2026-05-06 Wed]
+:END:
+
+The twelve org-ql blocks that used to hide inside the gigantic ~("a" …)~
+entry of [[#my-default-org-agenda-custom-commands][~org-agenda-custom-commands~]] now each live as a self-contained
+~defquery~ form below.  They render in declaration order,
+appended to *any* agenda buffer via ~org-agenda-finalize-hook~ — so
+pressing kbd:C-c_a still shows the same stuff, in the same order, with
+the same rendering (we reuse ~org-ql-view--format-element~, the very
+function ~org-ql-block~ itself calls internally).
+
+Each section uses ~my/define-agenda-ql-section~ — a terse wrapper that
+bakes in three pieces of boilerplate:
+- ~:items~       ≡ ~(org-ql-select (org-agenda-files) QUERY :action 'element-with-markers :sort SORT)~
+- ~:item-to-string~ ≡ ~(org-ql-view--format-element it)~
+- ~:org~         ≡ the heading's marker, so RET, TAB, ~t~, ~C-c C-s~ all work
+
+Escape hatches remain open — any key not claimed by the macro
+(~:show-if~, ~:on-return~, ~:buttons~, ~:remove-item-on-return~, and
+even ~:item-to-string~ itself) forwards verbatim to the underlying
+~defquery~.
+
+#+begin_src emacs-lisp
+(require 'org-ql)
+(require 'org-ql-view)
+
+(defmacro my/define-agenda-ql-section (&rest spec)
+  "Port of an `org-ql-block' to `defquery'.
+
+Required keys:
+  :title STRING   Section heading.
+  :query FORM     Evaluated at agenda build time; yields an `org-ql' query.
+
+Optional keys:
+  :sort FORM      Passed to `org-ql-select' :sort.  Default: '(date).
+  :item-to-string FORM  Overrides the default fontified-element renderer.
+                        `it' is bound to the element plist.
+  :view STRING-OR-LIST  View membership.  Default: \"daily\" — so all
+                        our ported org-ql sections only render under
+                        `C-c a' (which goes through
+                        `actionable-query-open-view').  Pass a list
+                        to appear in multiple views.
+  Any other `defquery' key (:show-if, :on-return,
+  :remove-item-on-return, :buttons) forwards verbatim."
+  (let* ((title   (plist-get spec :title))
+         (query   (plist-get spec :query))
+         (sort    (or (plist-get spec :sort) ''(date)))
+         (i2s     (or (plist-get spec :item-to-string)
+                      '(org-ql-view--format-element it)))
+         (view    (if (plist-member spec :view)
+                      (plist-get spec :view)
+                    "daily"))
+         (rest    (cl-loop for (k v) on spec by #'cddr
+                           unless (memq k '(:title :query :sort
+                                            :item-to-string :view))
+                           append (list k v))))
+    `(defquery
+       :title ,title
+       :view  ,view
+       :items (org-ql-select (org-agenda-files) ,query
+                :action 'element-with-markers
+                :sort ,sort)
+       :item-to-string ,i2s
+       :org-upsert (or (org-element-property :org-hd-marker it)
+                (org-element-property :org-marker it))
+       ,@rest)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; New things coming into my life                                         ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(my/define-agenda-ql-section
+ :title "📩 Process Inbox: 'm' to mark then 'B r' to refile marked items 📥"
+ :query '(tags "inbox"))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Items explicitly marked as the top focus goals for the month           ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(my/define-agenda-ql-section
+ :title "⚡ Top goals for the month ⚡"
+ :query '(tags-local "Top"))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Tasks that would bring me joy                                          ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(my/define-agenda-ql-section
+ :title "🤗 I'd be happy if I got the following done this week 🥰"
+ :query '(and (tags-local "Happy")
+              (or (scheduled -7) (deadline -7) (not (done)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; What “I've done so far” is all tasks closed this week.                 ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; “done” includes all terminal states in my workflow.
+;; :Task:-tagged headings are per-day timeboxing scaffolds under a Jira
+;; parent — hours-containers, not accomplishments, so they don't belong
+;; in the “what I shipped” view.
+(my/define-agenda-ql-section
+ :title "✅ What I've done so far this week 💯"
+ :query `(and (not (tags "Recurring")) (not (tags "Task"))
+              (done)
+              (closed :from ,(- (calendar-day-of-week (calendar-current-date)))
+                      :to today)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Deadlines: Upcoming tasks I should prepare for                         ;;
+;;                                                                        ;;
+;; I deliberately don't filter out (done) — I want to *see* DONE items as ;;
+;; a reminder to archive them.                                            ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(my/define-agenda-ql-section
+ :title "🎯 Deadlines"
+ :query '(and (deadline auto) (not (tags "Top")) (not (done))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Whoops, things that I've missed!                                       ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Recurring items (`+Nx' / `++Nx' / `.+Nx' repeaters) are excluded by the
+;; regexp: `(scheduled :to today)' uses the timestamp's BASE date, not its
+;; repeater-rolled date, so a weekly meeting would otherwise appear every
+;; day after its first occurrence.  The regexp scans the SCHEDULED planning
+;; line for any repeater token and skips it.
+(my/define-agenda-ql-section
+ :title "📆 Overdue"
+ :query '(and (not (habit)) (not (tags "Top")) (not (done))
+              (scheduled :to today) (not (scheduled :on today))
+              (not (regexp "SCHEDULED:[^\n]*[.+]?[+][0-9]+[dwmy]"))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Things loaded into my cognitive memory that I should probably continue?;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(my/define-agenda-ql-section
+ :title "🤡 Please 𝒓𝒆𝒅𝒖𝒄𝒆 the number of (unscheduled) open loops"
+ :query '(and (todo "STARTED")
+              (level '> 1)
+              (not (tags-local "Someday" "Top" "SocialCredit"))
+              (not (scheduled :from today))
+              (not (and (tags "Work") (not (tags "Personal"))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Stuff I'd like to do today; but do I actually have the time to do so?  ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(my/define-agenda-ql-section
+ :title "😵‍💫 ﴾ Any time ≈ No time﴿ Scheduled today, but not time-blocked  ⟨press S to time-block into the next free hour⟩"
+ :query '(and (scheduled :on today)
+              (not (scheduled :on today :with-time t))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A glimpse into later this week — incomplete tasks scheduled within the        ;;
+;; next 5-𝓃 days, where 𝓃 is the numeral of the current week day.                ;;
+;;                                                                               ;;
+;; In this one block we want TODO-keyword and priority-cookie suppressed —       ;;
+;; the old implementation used global advice keyed on `org-ql-block-header'.     ;;
+;; Here we rebind the face-adding helpers to identity for the duration of        ;;
+;; the format call.  `:sort' is forced to '(date) via the macro default.         ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(my/define-agenda-ql-section
+ :title (propertize "🗯️ Incomplete tasks scheduled later this week"
+                    'help-echo "Be aware!")
+ :query `(and (not (tags "Recurring" "Happy"))
+              (not (done))
+              (scheduled :from 1
+                         :to ,(- 7 (calendar-day-of-week (calendar-current-date)))))
+ :item-to-string
+ (cl-letf (((symbol-function 'org-ql-view--add-todo-face)
+            (lambda (_keyword) ""))
+           ((symbol-function 'org-ql-view--add-priority-face)
+            (lambda (_string) "")))
+   (org-ql-view--format-element it)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Stuff I'm waiting on others to respond to.                             ;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; TODO: When I enter the WAITING state, stamp a WAITING_SINCE property.
+;; Then this query can check if it's been over a week.
+(my/define-agenda-ql-section
+ :title "💢 I've been waiting on these [for over a week?], send reminder!"
+ :query '(and (todo "WAITING")
+              (not (and (tags "Work") (not (tags "Personal"))))))
 #+end_src
 
 ** my/consume-content
@@ -11566,6 +12112,15 @@ or press “v l 30 RET r” to view 30 entries."
 
 (setq org-agenda-deadline-leaders '("DUE:       " "In %3d d.: " "%2d d. ago:  "))
 
+;; Pin repeated entries to their LATEST repeat date, not the base date.
+;; Without this, a meeting scheduled ⟨2025-04-16 ++1w⟩ viewed a year later
+;; is technically “385 days past its base” — and Org dutifully renders it
+;; as “Overdue385x PL Team Hangout” in today's agenda.  With this set, the
+;; display date is last-repeat-on-or-before-today (today itself on an exact
+;; weekly boundary), so the “Overdue𝓃x” leader only fires for non-repeating
+;; past-scheduled items — which is what we actually want to see shouted at.
+(setq org-agenda-prefer-last-repeat t)
+
 (setq org-agenda-scheduled-leaders
       '(""                ;; Don't say “Scheduled ⟨Task⟩”, just show “⟨Task⟩”.
         "Overdue%2dx "))  ;; If something's overdue, say “Overdue 𝓃× ⟨Task⟩”.
@@ -11577,16 +12132,16 @@ or press “v l 30 RET r” to view 30 entries."
 
 The bulk of this section --- work-item struct, Gerrit SSH query,
 Jira helpers, async coordinator, rendering, tests --- has been
-carved out into its own package at =~/org-agenda-gerrit/=.  See
-=~/org-agenda-gerrit/README.org= for the full design discussion
+carved out into its own package at =~/actionable-query/applications/org-agenda-gerrit/=.  See
+=~/actionable-query/applications/org-agenda-gerrit/README.org= for the full design discussion
 (the prose that used to live here, preserved verbatim), and
-=~/org-agenda-gerrit/org-agenda-gerrit.el= for the implementation.
+=~/actionable-query/applications/org-agenda-gerrit/org-agenda-gerrit.el= for the implementation.
 
 The =my/standup= and =my/standup-from-schedule= commands remain
 below --- they are personal workflow glue, not library code.
 
 #+begin_src emacs-lisp
-(add-to-list 'load-path (expand-file-name "~/org-agenda-gerrit"))
+(add-to-list 'load-path (expand-file-name "~/actionable-query/applications/org-agenda-gerrit"))
 (require 'org-agenda-gerrit)
 #+end_src
 
@@ -11644,8 +12199,8 @@ without reflecting on the last one."
   ;;    The review is a capture buffer; when the user presses C-c C-c to
   ;;    finalise, they call my/standup again to proceed normally.
   (if (and (= (6 (decode-time)) 1) ;; Monday
-           (fboundp 'my/weekly-review-done-this-week-p)
-           (not (my/weekly-review-done-this-week-p)))
+           (fboundp 'wr-done-this-week-p)
+           (not (wr-done-this-week-p)))
       (progn
         (message "🔄 It's Monday! Let's start the week with a review.")
         (when (eq system-type 'darwin)
@@ -11677,20 +12232,17 @@ without reflecting on the last one."
       (let ((insertion-marker (point-marker))
             (is-monday (= (6 (decode-time)) 1)))
         (insert "\n")
-        ;; 5. Refresh work-item cache; open agenda when done.
-        ;; Suppress fold-and-focus so the agenda opens fully expanded
-        ;; for day-planning — we want to see everything during standup.
-        (setq org-agenda-gerrit--on-complete
-              (lambda ()
-                (unwind-protect
-                    (let ((my/agenda--skip-fold-and-focus t))
-                      (my/org-agenda))
-                  ;; On Mondays (after weekly review): insert please-review
-                  ;; items into the standup entry so they're front-of-mind.
-                  (when is-monday
-                    (my/standup--insert-review-items insertion-marker))
-                  (my/progress-pulse--maybe-remind))))
-        (org-agenda-gerrit-refresh)))))
+        ;; 5. Kick off an async please-review fetch; open agenda when done.
+        ;; Suppress fold-and-focus so the agenda opens fully expanded.
+        (org-agenda-gerrit--fetch-async
+         "status:open owner:self -is:abandoned -is:wip -attention:self"
+         (lambda (items)
+           (unwind-protect
+               (let ((my/agenda--skip-fold-and-focus t))
+                 (my/org-agenda))
+             (when is-monday
+               (my/standup--insert-review-items insertion-marker items))
+             (wr--progress-pulse-maybe-remind))))))))
 #+end_src
 
 *** Standup from schedule
@@ -12152,7 +12704,7 @@ two inbox entries — the user triages; we don't dedupe)."
          (description (:description event))
          (conference  (:conference event))
          (url         (:url event))
-         (effort      (org-agenda-gerrit-effort-from-times start end))
+         (effort      (actionable-query-effort-from-times start end))
          ;; Org scheduled timestamp: "<YYYY-MM-DD Day HH:MM>" with time if known.
          (day-name    (when date
                         (format-time-string
@@ -12226,18 +12778,18 @@ TODOs are directly in view — no dialog, no hunting."
      (t               (format "• %s  (all-day)" title)))))
 
 ;; ═══════════════════════════════════════════════════════════════════════
-;; Weekly Promise Validator — `my/validate-week'
+;; Weekly Promise Validator — `wr-validate-week'
 ;; ═══════════════════════════════════════════════════════════════════════
 ;;
 ;; Context.  The Weekly Review (C-c r w) culminates in a Weekly Promise
-;; that we publish to #standups via `my/weekly-review--publish-promise'.
+;; that we publish to #standups via `wr--publish-promise'.
 ;; Today nothing stops that publish from firing when the coming week is
 ;; un-schedulable — In-Progress tickets with no home on any weekday,
 ;; Planned items floating in limbo, or calendar events that Org has
 ;; never heard of.  The promise gets made; the week silently falls
 ;; apart.
 ;;
-;; `my/validate-week' extends the daily sanity-check infrastructure
+;; `wr-validate-week' extends the daily sanity-check infrastructure
 ;; (`my/standup-from-schedule--sanity-checks') across the remaining
 ;; weekdays of the current week, slots in before publish, and ensures
 ;; every In-Progress / Planned ticket from the Weekly Promise is
@@ -12246,291 +12798,11 @@ TODOs are directly in view — no dialog, no hunting."
 ;; grouped by day so we can capture them as we see fit — the rest is
 ;; noise.
 
-(defun my/validate-week--remaining-weekdays ()
-  "Return (DATE DAY-NAME) pairs for today through Friday.
-DATE is a \"YYYY-MM-DD\" string; DAY-NAME is \"Mon\", \"Tue\", etc.
-Saturday and Sunday are skipped.  Returns nil on Sat/Sun — the
-weekend has nothing left to validate.
-
-Today is *included* — a Monday weekly-review eats ~2h, plus a
-team meeting and a 1:1 typically consume another ~2.5h, leaving
-Monday itself the day most likely to quietly overcommit.  The
-day-sanity checks run against whatever hours remain on the
-clock, not a fresh 8-hour budget, so an already-clocked Monday
-is held to the same standard as any other weekday."
-  (let ((results '())
-        (one-day (* 24 60 60)))
-    (dotimes (i 5)
-      (let* ((time (time-add (current-time) (* i one-day)))
-             (dow  (string-to-number (format-time-string "%u" time))))
-        ;; %u: Monday=1 … Sunday=7.  Skip Sat (6) and Sun (7).
-        (when (<= dow 5)
-          (push (list (format-time-string "%Y-%m-%d" time)
-                      (format-time-string "%a" time))
-                results))))
-    (nreverse results)))
-
-(defun my/validate-week--promise-ticket-ids ()
-  "Return Jira IDs from the in-flight Weekly Review's promise subtrees.
-Parses the *current buffer's* In Progress and Planned sections —
-the tightest possible feedback loop: what the user literally just
-typed into the promise.  Reuses `my/weekly-review--extract-jira-ids'
-for extraction so the accepted project prefixes stay in sync with
-the accountability machinery."
-  (let ((section-res '("^\\*+ .*🔨 In Progress"
-                       "^\\*+ .*📆 Planned"))
-        (ids '()))
-    (save-excursion
-      (dolist (re section-res)
-        (goto-char (point-min))
-        (when (re-search-forward re nil t)
-          (let ((beg (point))
-                (end (save-excursion (org-end-of-subtree t t))))
-            (setq ids (append ids
-                              (my/weekly-review--extract-jira-ids beg end)))))))
-    (delete-dups ids)))
-
-(defun my/validate-week--ticket-is-scheduled-p (ticket day-data)
-  "Return non-nil when TICKET appears in any day's headings.
-DAY-DATA is an alist of (DATE . (:all-headings (...) ...)) as
-built by `my/validate-week'.  Matching is case-insensitive and
-word-bounded, so BUG-4 does not match BUG-42."
-  (let ((re (concat "\\b" (regexp-quote (upcase ticket)) "\\b")))
-    (cl-some (lambda (entry)
-               (cl-some (lambda (h) (string-match-p re (upcase h)))
-                        (:all-headings (cdr entry))))
-             day-data)))
-
-(defun my/validate-week--day-sanity-checks (day-label all-headings all-items public-items)
-  "Per-day sanity checks for a remaining weekday.
-DAY-LABEL is a \"Tue 2026-04-22\"-style string used to prefix
-`user-error' messages.  Mirrors
-`my/standup-from-schedule--sanity-checks' except:
-  • deep-work floor is 3h (not 4h), because reviews & rework will
-    eat time we cannot predict in advance;
-  • the review-allocation check is axed — future-day reviews can't
-    be known until someone actually requests one.
-Every failed check fires `user-error' immediately.  On success,
-returns a plist with :deep-str and :total-str."
-  (let ((tag (format "[%s] " day-label)))
-    ;; 1. Every item must have an effort estimate.
-    (when-let* ((offender (cl-find-if (lambda (it) (not (1 it))) all-items)))
-      (let ((marker (3 offender)))
-        (when marker
-          (switch-to-buffer (marker-buffer marker))
-          (goto-char marker)
-          (org-reveal)))
-      (user-error "%sAdd an effort estimate to \"%s\" then try again"
-                  tag (car offender)))
-    ;; 2. No more than 5 public items.
-    (when (> (length public-items) 5)
-      (user-error "%s%d standup items -- trim to 5 or fewer so you can actually honour your commitments"
-                  tag (length public-items)))
-    (let* ((deep-mins  (my/standup-from-schedule--effort-total-mins public-items))
-           (total-mins (my/standup-from-schedule--effort-total-mins all-items))
-           (deep-str   (my/standup-from-schedule--effort-total public-items))
-           (total-str  (my/standup-from-schedule--effort-total all-items)))
-      ;; 3. Total effort must not exceed 8 hours.
-      (when (and total-mins (> total-mins 480))
-        (user-error "%sYou have %s total effort scheduled -- reconsider your life!"
-                    tag total-str))
-      ;; 4. Deep work must be at least 3 hours (vs 4h for today).
-      (when (and deep-mins (< deep-mins 180))
-        (user-error
-         (concat "%sOnly %s of deep work? Reviews and rework will eat time; "
-                 "this day needs at least 3h of deep work scheduled to be doable.")
-         tag deep-str))
-      ;; COMMENTED OUT: I just have this scheduled as a recurring event
-      ;; 5. Is standup planning scheduled?
-      ;; (unless (cl-some (lambda (h) (string-match-p "Daily Standup Planning" h))
-      ;;                  all-headings)
-      ;;   (user-error
-      ;;    (concat "%sNo standup planning scheduled!\n\n"
-      ;;            "Actually take into account planning time — e.g. 1 hour. "
-      ;;            "Respond to emails, update status, reply to Slack, "
-      ;;            "check on waiting tasks. Admin is part of the job, "
-      ;;            "a critical part! Otherwise you could go fast, "
-      ;;            "but go fast in the wrong direction.")
-      ;;    tag))
-      ;; 6. Is lunch & prayer scheduled?
-      (unless (cl-some (lambda (h) (string-match-p "Lunch.*Prayer\\|Prayer.*Lunch" h))
-                       all-headings)
-        (user-error "%sNo Lunch & Prayer scheduled! You are a human, not a machine."
-                    tag))
-      (list :deep-str deep-str :total-str total-str))))
-
-(defun my/validate-week--gcal-missing-by-day (day-data)
-  "Return ((DATE DAY-NAME) . ((TITLE START END) ...)) for missing events.
-DAY-DATA is an alist of (DATE . (:day-name D :public-items P ...))
-as built by `my/validate-week'.  For each day, fetch calendar
-events via `my/standup-from-schedule--gcal-events-range' and
-diff against that day's public org headings using the same
-substring-match logic as `--gcal-crosscheck'.  Days with no
-missing events are omitted from the returned alist."
-  (when day-data
-    (let* ((dates (mapcar #'car day-data))
-           (start (car dates))
-           ;; gcalcli's `agenda END' is exclusive — ask for one day past Friday.
-           (end   (format-time-string
-                   "%Y-%m-%d"
-                   (time-add
-                    (date-to-time (concat (-1 dates) "T00:00:00"))
-                    (* 24 60 60))))
-           (events (my/standup-from-schedule--gcal-events-range start end))
-           results)
-      (dolist (entry day-data)
-        (let* ((date         (car entry))
-               (plist        (cdr entry))
-               (day-name     (:day-name plist))
-               (public-items (:public-items plist))
-               (headings     (mapcar (lambda (it) (downcase (car it)))
-                                     public-items))
-               (day-events   (cl-remove-if-not
-                              (lambda (ev) (equal (:date ev) date))
-                              events))
-               missing)
-          (dolist (ev day-events)
-            (let ((title (:title ev)))
-              (unless (or (null title)
-                          (string-match-p "\\`\\(?:Busy\\|Home\\|Office\\|OOO\\|OOO.*\\|.* OOO.*\\)\\'" title)
-                          (cl-some
-                           (lambda (h)
-                             (or (string-match-p (regexp-quote (downcase title)) h)
-                                 (string-match-p (regexp-quote h) (downcase title))))
-                           headings))
-                (push ev missing))))
-          (when missing
-            (push (cons (list date day-name) (nreverse missing)) results))))
-      (nreverse results))))
-
-(defun my/validate-week--open-missing-events-buffer (missing-by-day)
-  "Render MISSING-BY-DAY in *Unscheduled Calendar Events*.
-MISSING-BY-DAY has the shape produced by
-`my/validate-week--gcal-missing-by-day'.  Idempotent: re-running
-erases and regenerates the buffer.  Does nothing when
-MISSING-BY-DAY is nil."
-  (when missing-by-day
-    (let ((buf (get-buffer-create "*Unscheduled Calendar Events*")))
-      (with-current-buffer buf
-        (setq buffer-read-only nil)
-        (erase-buffer)
-        (insert "#+title: Unscheduled Calendar Events\n"
-                "Events on your public calendar with no matching org task.\n"
-                "Capture what matters; the rest is noise.\n\n")
-        (dolist (entry missing-by-day)
-          (let* ((date     (0 (car entry)))
-                 (day-name (1 (car entry)))
-                 (events   (cdr entry)))
-            (insert (format "* %s %s\n" day-name date))
-            (dolist (ev events)
-              (let ((title (:title ev))
-                    (start (:start ev)))
-                (insert (if start
-                            (format "  - %s %s\n" start title)
-                          (format "  - (all-day) %s\n" title)))
-                (insert "    [[elisp:(org-capture nil \"t\")][📝 Capture as TODO]]\n")))
-            (insert "\n")))
-        (goto-char (point-min))
-        (org-mode)
-        (setq buffer-read-only t))
-      (display-buffer buf))))
-
-(defun my/validate-week--in-flight-p ()
-  "Return non-nil iff the current buffer is an in-flight Weekly Review.
-Checks for an org-mode buffer containing both a Weekly Review root
-heading and the 🔨 In Progress section that only that template
-generates.  Without both markers we'd silently parse an empty
-promise list and green-light anything."
-  (and (derived-mode-p 'org-mode)
-       (save-excursion
-         (goto-char (point-min))
-         (and (re-search-forward "^\\* Weekly Review & Weekly Resolution"
-                                 nil t)
-              (re-search-forward "^\\*+ .*🔨 In Progress" nil t)))))
-
-(defun my/validate-week ()
-  "Validate that the rest of this week is actually doable.
-Checked for each remaining weekday (today → Friday):
-  • daily sanity checks — effort estimates, ≤ 5 items, ≤ 8h total,
-    ≥ 3h deep work, standup planning, Lunch & Prayer
-    (see `my/validate-week--day-sanity-checks');
-  • every In-Progress / Planned ticket from the in-flight Weekly
-    Promise is scheduled on some remaining weekday;
-  • every public-calendar event has a matching org task.
-Missing calendar events pop up in `*Unscheduled Calendar Events*';
-everything else fires `user-error' on the first violation.
-
-Must be invoked from an in-flight Weekly Review buffer —
-`--promise-ticket-ids' parses the current buffer and would
-silently return nil elsewhere, green-lighting un-scheduled work.
-
-Called automatically at the top of
-`my/weekly-review--publish-promise' as a fail-closed guard, and
-exposed as an advisory command (M-x my/validate-week) via the
-Weekly Review's wrap-up checklist."
-  (interactive)
-  (unless (my/validate-week--in-flight-p)
-    (user-error
-     "my/validate-week must be run from the in-flight Weekly Review buffer"))
-  (let ((remaining (my/validate-week--remaining-weekdays)))
-    (if (null remaining)
-        (message "Nothing left of the week to validate — enjoy your weekend!")
-      ;; 1. Collect per-day data in one pass.
-      (let (day-data summaries)
-        (dolist (pair remaining)
-          (let* ((date      (0 pair))
-                 (day-name  (1 pair))
-                 (all       (my/standup-from-schedule--collect-items-on date))
-                 (public    (cl-remove-if #'caddr all))
-                 (headings  (my/standup-from-schedule--all-headings-on date)))
-            (push (cons date
-                        (list :day-name     day-name
-                              :all-items    all
-                              :public-items public
-                              :all-headings headings))
-                  day-data)))
-        (setq day-data (nreverse day-data))
-        ;; 2. Per-day sanity checks — hard halts.
-        (dolist (entry day-data)
-          (let* ((date  (car entry))
-                 (pl    (cdr entry))
-                 (label (format "%s %s" (:day-name pl) date))
-                 (checks (my/validate-week--day-sanity-checks
-                          label
-                          (:all-headings pl)
-                          (:all-items pl)
-                          (:public-items pl))))
-            (push (format "%s %s deep / %s total"
-                          label
-                          (or (:deep-str checks)  "0:00")
-                          (or (:total-str checks) "0:00"))
-                  summaries)))
-        ;; 3. Promise-scheduling check — gather ALL missing, then error once.
-        (let* ((promised (my/validate-week--promise-ticket-ids))
-               (missing  (cl-remove-if
-                          (lambda (t-id)
-                            (my/validate-week--ticket-is-scheduled-p t-id day-data))
-                          promised)))
-          (when missing
-            (user-error
-             "Promised tickets not scheduled this week: %s — how will you honour the promise?"
-             (string-join missing ", "))))
-        ;; 4. Calendar crosscheck — hard halt.  A public calendar event
-        ;; is a commitment colleagues already see; a promise that
-        ;; silently conflicts with one is a promise to break.  Either
-        ;; the meeting is real (schedule it) or it isn't (axe it from
-        ;; the calendar).  Remote work rewards visibility — show up.
-        (let ((missing-events (my/validate-week--gcal-missing-by-day day-data)))
-          (when missing-events
-            (my/validate-week--open-missing-events-buffer missing-events)
-            (user-error
-             (concat "Calendar events with no matching org task — see "
-                     "*Unscheduled Calendar Events*.  Schedule each as "
-                     "a task, or axe it from the calendar, then re-run."))))
-        ;; 5. Success.
-        (message "Week validated ✅ — %s"
-                 (string-join (nreverse summaries) " | "))))))
-
+;; `wr-validate-week' and its helpers moved to WR.org (renamed to the wr-/wr--
+;; scheme): they are weekly-review machinery.  Shared helpers they
+;; lean on (standup-from-schedule--*) stay here; init.el commands that
+;; still use them (end-of-day, C-c r p moved too) call into wr.el,
+;; which loads at startup via (org-babel-load-file "WR.org").
 (defun my/standup-from-schedule ()
   "Generate today's standup from org-agenda scheduled items.
 Collects items scheduled for today (with effort estimates) and
@@ -12644,7 +12916,7 @@ tags.  We already have =help-at-pt= active in the agenda (see
 =org-agenda-mode-hook= below).  =my/agenda-attach-task-help-echo=
 walks every agenda line on finalize, inspects the source heading via
 its =org-marker=, and attaches a context-sensitive =help-echo= ---
-in similar spirit to how =work-item-help-echo= does it for Gerrit
+in similar spirit to how =org-agenda-gerrit--help-echo= does it for Gerrit
 work-items.  Lines that already carry a =help-echo= (e.g., the
 custom work-item sections) are left untouched.
 
@@ -12888,7 +13160,6 @@ Org heading --- are candidates."
 
 (add-hook 'org-agenda-finalize-hook #'my/agenda-attach-task-help-echo)
 #+end_src
-
 
 ** Google Calendar section in the agenda
 :PROPERTIES:
@@ -13698,7 +13969,19 @@ Now we can press ~C-c C-t~ then the letter shortcut to actually make the state o
 
 First, the my/declare-workflow-states abstraction:
 #+begin_src emacs-lisp
-(use-package lf :defer t)
+;; Load from the local checkout at ~/lf/ — same reasoning as easy-access
+;; and snap above.  The elpa build caches a byte-compiled `.elc' that
+;; lags the working tree: the elpa `lf-specify' spliced a function's
+;; arglist verbatim as `&rest ,args' and forwarded via `(funcall
+;; orig-fun ,@args)', so an `&optional'/`&rest' marker leaked into
+;; evaluated position → `void: &optional' at call time for any
+;; `lf-define'd function with an optional arg.  `~/lf' fixes this
+;; (`cl-destructuring-bind ,args' + `(apply orig-fun raw-args)').
+;; `:ensure nil' keeps `use-package-always-ensure' from (re)installing
+;; the MELPA build --- `lf' *does* exist on an archive (unlike `snap' /
+;; `easy-access'), so without this `always-ensure' resurrects the stale
+;; `elpa/lf-*' dir whose autoloads/`.elc' then shadow `~/lf'.
+(use-package lf :ensure nil :load-path "~/lf")
 ;; TODO: Add the line “(declare (indent defun))” right after the docstring of “lf-define”,
 ;; so that Emacs indents it like a “defun”.
 ;; See https://www.gnu.org/software/emacs/manual/html_node/elisp/Indenting-Macros.html
@@ -14244,17 +14527,39 @@ Usage:
 "
   `(defun ,(intern (concat "my/capture-" (replace-regexp-in-string " " "-" (downcase name)))) (&optional prefix)
      (interactive "p")
-     (let (;; Temporarily pause any clocking hooks
-           (org-clock-in-hook nil)
-           (org-clock-out-hook nil)
-           (org-capture-templates
-            ;; Capture mode now handles automatically clocking in and out of a capture task.
-            ;; When I start a capture mode task the task is clocked in as specified by :clock-in t
-            ;; and when the task is filed with C-c C-c the clock resumes on the original clocking task.
-            `(("𝒞" ,,name entry (file+headline org-default-notes-file ,,location) ,,template :clock-in t :clock-resume t))))
-       (org-capture (list prefix) "𝒞")
-       (unless (> prefix 1) (rename-buffer ,name))
-       ,@forms)))
+     ;; The three names below are `defcustom's in `org' / `org-clock' / `org-capture'.
+     ;; When THIS macro is expanded in a host file with `lexical-binding: t' and
+     ;; those libraries have not been loaded yet, the compiler has no way to know
+     ;; the names are special, so the `let' below would bind them lexically. Then
+     ;; when org later runs its `defcustom', Emacs warns:
+     ;;   "Defining as dynamic an already lexical var: org-capture-templates".
+     ;; The bare `defvar' forms below declare the names special at expansion time
+     ;; ---a no-op at runtime once org has been loaded--- which keeps the `let'
+     ;; bindings dynamic regardless of the host file's binding mode.
+     (defvar org-clock-in-hook)
+     (defvar org-clock-out-hook)
+     (defvar org-capture-templates)
+     ;; A half-finished review left its buffer around; re-running the
+     ;; capture would otherwise hit `rename-buffer's "name is in use"
+     ;; error ---or, worse, double-insert the whole orchestration on top
+     ;; of the existing content.  Instead we resume the existing buffer
+     ;; and tell the user how to start fresh.  Jump-to-location prefixes
+     ;; (C-u, C-u C-u) bypass this since they don't create a NAME buffer.
+     (if (and (<= prefix 1) (get-buffer ,name))
+         (progn
+           (switch-to-buffer ,name)
+           (message "Resuming existing “%s”. To start a new one, intentionally kill this buffer first." ,name))
+       (let (;; Temporarily pause any clocking hooks
+             (org-clock-in-hook nil)
+             (org-clock-out-hook nil)
+             (org-capture-templates
+              ;; Capture mode now handles automatically clocking in and out of a capture task.
+              ;; When I start a capture mode task the task is clocked in as specified by :clock-in t
+              ;; and when the task is filed with C-c C-c the clock resumes on the original clocking task.
+              `(("𝒞" ,,name entry (file+headline org-default-notes-file ,,location) ,,template :clock-in t :clock-resume t))))
+         (org-capture (list prefix) "𝒞")
+         (unless (> prefix 1) (rename-buffer ,name))
+         ,@forms))))
 (unless running-tests
   (eval '(bind-key* "C-c c" (def-capture "Inbox Entry 📩" "Inbox 📩 \t\t\t:inbox:" "* TODO %?\n:PROPERTIES:\n:CREATED: %U\n:END:\n"))))
 #+end_src
@@ -14331,7 +14636,10 @@ press ~C-u~ first).
 ;; I can insert the inactive timestamp anywhere on demand.
 ;;
 ;; I use TAB and S-TAB for cycling - I don't need c and C as well.
-;; Instead use “c” to add the ‘C’reated property.
+;; Instead use “c” to add the ‘C’reated property.  `easy-access' is
+;; loaded and active globally from the `use-package' block at the top
+;; of init.org ---so the walker rewrites the literal-string accessor
+;; place below into `(setf (easy-access-lookup org-speed-commands "c") ...)'.
 (setf ("c" org-speed-commands) #'my/insert-CREATED-property)
 #+end_src
 
@@ -17574,7 +17882,14 @@ In ~my-life.org~, I have a daily appointment:
 I use this sandbox to experiment with consult--read so as to form the basis of
 my “C-c r d” capture.
 
-#+begin_src emacs-lisp
+The ~consult~ install used to live here as ~(use-package consult :defer t)~.
+Since the review captures are its only consumer ---and a deferred install left
+~consult--read~ void when a review fired early--- both the install and an eager
+~(require 'consult)~ now live in ~WR.org~'s /Daily-review questionnaire
+infrastructure/ section.  The block below is kept ~:tangle no~ as a reference
+sandbox only.
+
+#+begin_src emacs-lisp :tangle no
 (use-package consult :defer t) ;; To get `consult--read'
 #+end_src
 
@@ -17617,385 +17932,15 @@ my “C-c r d” capture.
 :PROPERTIES:
 :CREATED:  [2025-05-19 Mon 09:10]
 :END:
-#+begin_src emacs-lisp :tangle init.el
-(😴 progn ;; Defer: Only needed when a review is performed (C-c r w/d/m).
-
-(require 'eieio)
-
-;; See https://alhassy.com/ElispCheatSheet/#org71dcb45 for info on “defstruct”
-(cl-defstruct my/option
-  "An option for use with my End of Day Review."
-  label score description)
-
-(defun assoc-by-label (options label)
-  "Find the first `my/option' value in a list OPTIONS whose `my/option-label' is LABEL."
-  (cl-find label options :key #'my/option-label :test #'string=))
-
-(cl-defmethod pretty-print ((it my/option))
-  (format "%d  --  %s  --  %s" (my/option-score it) (my/option-label it) (my/option-description it)))
-
-(cl-defgeneric my-method (it)) ;; Need this to dispatch against primitive types, like “string” and “number”
-(cl-defmethod  make-my/option-from-string ((it string))
-  "Parse a “⟨score⟩ -- ⟨label⟩ -- ⟨description⟩” string into a `my/option' value."
-  (-let [(score label description) (s-split "--"  it)]
-    (make-my/option :score (string-to-number (s-trim score))
-                    :label (s-trim label)
-                    :description (s-trim description))))
-
-
-(lf-documentation
- 'my/daily-review-questionnaire
- 'variable
- "
- Entries are of the form (headline . options)
- → HEADLINE is a string of the shape “⟨Org Property⟩:⟨Prompt⟩”.
- → OPTIONS are strings of the shape “⟨Numeric Score⟩ -- ⟨Label⟩ -- ⟨Note⟩”.
-   ⇒ When omitted, we have an open-ended question.
-   ⇒ If ⟨Label⟩ ends in “…”, then when it is chosen, a follow-up prompt starts to allow
-     me to provide an alternate ⟨Note⟩ value. The entire option, including the new ⟨Note⟩,
-    is then written as the value of ⟨Org Property⟩ in an Org heading.
-
-A special entry is “ :random ”. All entries after it are considered optional
-and 2 of them are randomly selected as part of the daily review.
-
-😲 ⟨Org Property⟩ names need not be unique:
-If there are multiple entries sharing the same Org Property name,
-then only one of them is randomly selected in the questionnaire.
-
-😲 Moreover, ⟨Org Property⟩ names may be space-separated strings:
-Spaces are replaced with a visual space “␣”. It seems Org Property
-syntax allows some Unicode to appear as part of the name; but not
-the Unicode space “ ”. For example, the following runs with no problem:
-
-   (org-set-property  \"look-ma-∀␣p∈People␣•␣∃q␣•␣q␣𝑳𝒪𝓋𝐸𝔖␣p\" \"😲\")
-
-")
-
-
-;; NOTE: Consider using an Org file as a data source.
-(setq my/daily-review-questionnaire
-      '(
-        ;; TODO: Make Weekly review get trend insights
-        ;; ⇒ “Average Stress this week: +0.5”
-        ;; ⇒ “Exercise streak: 3/5 days”
-        ;; ⇒ Notes on emotional patterns?
-        ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-        ;; Mandatory questions asked each day                                       ;;
-        ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-        ("Happiness: Am I at peace with where I am right now?"
-         ;; Am I happy? To find what's not making me happy and to prioritize what I should do because everything emanates from me and my internal state
-         ;; Consider adding note follow-ups via “…” to some of these options. In the future, after I've used this often enough!
-         "-1  --  Abysmal Low     --  I hate life."
-         " 0  --  Low             --  What am I doing with my life?"
-         " 1  --  Medium          --  Things are OK."
-         " 2  --  High            --  I love my life ᕦ( ᴼ ڡ ᴼ )ᕤ"
-         " 3  --  Extremely High  --  I'm king of the world!")
-        ("Stress: How high are the demands upon me? Am I managing everything well?"
-         " 2  --  Low             --  Things are chill; I'm gonna spend the day with my kids"
-         " 1  --  Medium          --  Things are OK. It's just another day."
-         " 0  --  High            --  People are getting on my nerves. ⚠️ Stress ≡ Pot Belly!"
-         "-1  --  Extremely High  --  I have so much to do; I'm freaking out!")
-        ("Energy: How high is my capacity to do work? To be around others? Around myself?"
-         "-1 --  Abysmal Low / Drained / Lacking Motivation  --  I need coffee and sleep."
-         "0  --  Low / Sluggish                              --  I need coffee"
-         "1  --  Medium / Calm                               --  I'm chill, doing my thing."
-         "2  --  High / Enthusiastic                         --  I'm king of the world!")
-        ("Energy Window: When was I most focused or energised?"
-         "0  --  Morning   --  6am-12pm"
-         "0  --  Afternoon --  12pm-3pm")
-        ("Hours Slept: How was my sleep last night?"
-         "0  --  I slept                                     --  Man, I need to get my life together! ⚠️ Poor Sleep ≡ Pot Belly!"
-         "1  --  I slept before midnight and awoke at ~7am   --  Good, but I can do better!"
-         "2  --  I slept around 10pm and awoke at ~5am       --  Nice! Living the best life! Getting things done!" )
-        ("How I Slept: How did I fall asleep last night?"
-         "0  --  On my phone till exhaustion                 --  Man, I need to get my life together!"
-         "1  --  My phone was on the other side of the room  --  Good, but I can do better!"
-         "2  --  Cuddling my wife                            --  Nice! Living the best life!")
-        ("Accomplished: I feel like I got done today what I set out to do?"
-         "0  --  Nope…     --  Review my schedule in the morning and ensure it's a doable day!"
-         "1  --  Almost…   --  Focus on the important tasks"
-         "2  --  Yup…      --  Nice! Living the best life! Getting things done!"
-         )
-        ("Coffee: How many cups of coffee did I drink?"
-         " 0  --   Zero   --  Nice! Exercise gives me energy!"
-         "-1  --   One    --  I want to get things done."
-         "-2  --   Two    --  I didn't eat well today, nor drink enough water."
-         "-3  --   Three  --  Man, I need to get my life together!")
-        ;; Exercise questions. TODO: Make Weekly Review remind me to increment exercise duration
-        ("Water: Did I drink an entire bottle of water today?"
-         "-1  --  Nope! Coffee, sugar, pop!     --  Fatigue! Low Energy! Headaches! Dry Mouth! Mood swings!"
-         "1   --  Yup                           --  Optimal brain! Mood stability! Support weight management!")
-        ("Running: Did I go for a  ﴾7-minute﴿  run today?"
-         "-1  --  Nope    --  Why!? Don't you want to love your body! 💢 Be better, man!"
-         "1   --  Yup     --  Nice! Lose the pot belly! 🫖")
-        ("Push ups: Did I do  ﴾12﴿  push-ups today?"
-         "-1  --  Nope    --  Why!? Don't you want to love your body! 💢 Be better, man!"
-         "1   --  Yup     --  Nice! Lose the pot belly! 🫖")
-        ("Jump Rope: Did I do  ﴾30﴿  skips today?"
-         "-1  --  Nope    --  Why!? Don't you want to love your body! 💢 Be better, man!"
-         "1   --  Yup     --  Nice! Lose the pot belly! 🫖")
-        ("Bicep Curls: Did I do  ﴾10﴿  curls today?"
-         "-1  --  Nope    --  Why!? Don't you want to love your body! 💢 Be better, man!"
-         "1   --  Yup     --  Nice! Lose the pot belly! 🫖")
-        ;; In due time: HIIT via Youtube; e.g., Crunches, Mountain Climbers, Russian Twists?
-        ;; Also: Cycling? Karate Kata? Full Strength Training?
-        ;; Did I stay within my calorie range?
-        ;; Did I eat balanced meals (protein, fiber, healthy fats)?
-        ;; Did I snack out of hunger, boredom, or habit?
-        ;; +Did I emotionally eat today? If so, why?+
-        ;;
-        ;; /Consistency beats perfection!/
-        ;; ("Calories: Did I stay within my calorie range?"
-        ;;  "-1  --  Overeating / Snacking Mindlessly"
-        ;;  " 0  --  Ate more than planned"
-        ;;  " 1  --  Stayed within limits!"
-        ;;  " 2  --  Tracked & ate healthy meals!")
-        ("Nutrition: Did I eat balanced meals (protein, fiber, healthy fats)?"
-         "-1  --  No idea / Ate junk -- Meal prep reduces unhealthy food reliance."
-         " 0  --  Kinda tried -- ? "
-         " 1  --  Well-balanced meals! -- ? ")
-        ;; ("Snacking: Did I snack out of hunger, boredom, or habit?"
-        ;;  "-1  --  Boredom / Emotion"
-        ;;  " 0  --  Minor grazing"
-        ;;  " 1  --  No snacking or only fruit/nuts!")
-        ;; ("WaistMeasurement: What's my current wasit measure in cm?")
-        ;; ("Fullness: Did I stop eating when satisfied?"
-        ;;  "-1 -- Ate until overstuffed"
-        ;;  " 0  -- Ate a bit much"
-        ;;  " 1  -- Ate to satisfaction")
-
-        ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-        ;; Open ended questions (i.e., no options)                                  ;;
-        ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-        ("Relaxation: The most relaxing thing I did was …")
-        ;; When did I feel drained, frustrated, or stressed?
-        ("Motivation: Why was I or wasn't motivated for something today?")
-        ("Tomorrow: What’s the one thing I must do tomorrow to feel accomplished?")
-
-
-
-        ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-        :random  ;; 2 questions randomly chosen and asked each day                  ;;
-        ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-        ;; “Thematic” prompts: Each property acts as a theme.
-
-        ("Time: Am I happy with how I am spending my time?") ;; Did I use most of my time wisely?
-        ("Time: Where did most of my time go today?")
-        ("Time: Did I control my schedule, or did my schedule control me?")
-
-        ("Closure:  What can I let go of today?")
-        ("Closure: What am I carrying into tomorrow?")
-
-        ;; NOTE: These all use the “same” key, so only one of them will randomly be selected.
-        ("Service: Was there anything I could easily do for someone else that I didn't do? Why not?")
-        ("Service: Have I done anything to help someone in any way? Because a life lived only for oneself is only partly fulfilling.")
-        ("Service: Did I wrong anyone who I owe amends to?")
-
-        ("Values: What things are most important to me? (both things achieved and not yet achieved)")
-        ("Values: Did it (whatever thing happened during the day) matter? To identify recurring things that either need to be dropped or addressed to better facilitate mental health.")
-        ("Values: Did today matter? i.e., if I had slept all day, would anything really be any different?")
-
-        ("Goal Getting: What did I do today to help achieve the things I have not yet achieved?")
-        ("Goal Getting: What will I do tomorrow to further my achievement of things most important to me?")
-        ("Goal Getting: Was I working on what truly matters, or just staying busy?")
-
-        ;; ⇒ more positive thoughts, unlocked :)
-        ("Gratitude: What am I grateful for today?") ;;  Makes you look at the big picture while appreciating something small that may be otherwise taken for granted.
-        ("Anxiety: What problem is still on your mind, and what needs to be true for you to feel that this problem is resolved?")
-        ("Worry: What am I worried about?") ;; Really helps clarify what to prioritize the next day, and gets the worries out of my head and onto paper right so I don't have to think about them in bed.
-
-        ("Approval: What did I do today that I approve of?") ;; gets you out of all or nothing thinking. Do you approve of getting out of bed? Drinking water?
-        ("Approval: What did I do well today? What did I do poorly today? What am I most grateful for? What is my goal?")
-        ("Pride: What am I proud of?")
-
-        ("Fall Short: Where did I fall short?")
-        ("Distraction: What distracted me or slowed me down?")
-        ("Procrastination: Was I procrastinating? Why?")
-        ("Change: What is 1 thing I will do differently tomorrow?")
-        ("Betterment: What can I do to be better tomorrow than I was today?")
-        ("Improvement: How can anything I'm doing be improved upon? So that I can grow as a person and have more effectiveness in things I do.")
-
-        ("Direction: Where am i going? What did i learn? What did i do that i liked? What can i do better?")
-        ("Growth: What did I learn today?")
-        ("Growth: Who do I need to be in order to master the day I had today. And how can I challenge myself to be that tomorrow.") ;; It helps with perspective, integrity and accountability.
-
-        ("Annoyance: Of the things that happened to me today, what made me go “what the fuck?”")
-        ("Joy: Of the things that happened to me today, what made me go “fuck yeah!”")
-        ("Stress: Of the things that happened to me today, what made me go “oh fuck!”")
-
-        ("Discomfort: What’s the most uncomfortable thing you encountered today?")
-        ("Authenticity: What’s the most uncomfortable truth you said out loud today?")
-        ("Inauthenticity: What did you mentally push aside today instead of thinking it through and openly saying your conclusions?")
-        ("Rumination: What did you think about most today?")
-
-        ("Competence:  What problems did I solve?")
-
-        ("Self-Care: Did I put myself last today?") ;; Did I do myself justice today? If not, what will I do differently tomorrow?
-        ))
-
-
-
-(defun my/randomize (list)
-  "Shuffle the elements in LIST."
-  (--sort (< (random 2) 1) list))
-
-
-(when nil
-  ;; Sometimes I'll get the first "Approval" (an open-ended question) and other times I'll get the second one "Approval" (a choice-delimited question) 😁
-  (my/read-daily-review-properties :questionnaire
-                                   '(("Approval: What did I do today that I approve of?")
-                                     ("Pride: What am I proud of?")
-                                     ("Approval: What did I do well today? What did I do poorly today? What am I most grateful for? What is my goal?")
-                                     ("Approval: Did I eat balanced meals (protein, fiber, healthy fats)?"
-                                      "0  --  Nope -- Pro tip: Meal prep reduces unhealthy food reliance."
-                                      "1  --  Yup  -- Yay, good job! ")
-                                     ("Fall short: Where did I fall short?"))
-                                   ;; :prop-val-action (lambda (property value) (progn (org-set-property property value) (save-buffer)))
-                                   )
-
-  )
-
-
-;; DONE: Make this take 2 keyword args:
-;; ⇒ :questions
-;; ⇒ :action, a function to run on each property-value pair; e.g., (progn (org-set-property property value) (save-buffer))
-;;            This is useful since then the Daily Review immediately adds a property whenever I've answered it, not at the very end.
-;;            And the (save-buffer) part saves everything in-case a disaster occurs (eg one of my Lisp methods crashes).
-;;            ↑ Make this the default, then I can change it when I write a test against this method.
-(cl-defun my/read-daily-review-properties (&key (questionnaire my/daily-review-questionnaire)
-                                                (prop-val-action #'cons))
-  "Returns a list of (PROPERTY . VALUE) pairs that could be `org-set-property' on a headline.
-
-Makes use of `my/daily-review-questionnaire'.
-
-PROP-VAL-ACTION is run on each property-value pair, including the “Daily␣score”.
-The list of such results is returned from this method.
-
-At any time, press `C-.' to toggle adding a customised explanatory note to go along with a selection."
-  (-let [(mandatory-questions random-questions) (-split-on :random questionnaire)]
-    (let* ((max-possible-score 0)
-           (daily-score 0)
-           (properties
-            (cl-loop
-             ;; questionnaire may use the same property name for different questions, so avoid
-             ;; prompting user for the same property value, since later ones override earlier
-             ;; ones when added to an Org Heading. Note that this questions are chosen randomly
-             ;; we do not always select the first “property: prompt” pair  in the questionnaire
-             ;; when there are multiple such pairs having the same property name.
-             with seen-properties = '()
-             ;; Consider mandatory questions and 2 optional questions, chosen at random
-             for (heading . option-strings) in (-concat
-                                                (my/randomize mandatory-questions)
-                                                (-take 2 (my/randomize random-questions)))
-             for heading-info = (s-split ":" heading)
-             ;; Org Properties cannot use Unicode space “ ” in their names, but it seems
-             ;; that they can use the visual space “␣” in their name (among other Unicode).
-             ;; E.g., "how i slept amigo" ⇒ "how␣i␣slept␣amigo"
-             ;; NOTE: Org-ql with “ (regexp "\n.*amigo") ” will find such an entry.
-             for property = (s-replace " " "␣" (cl-first heading-info))
-             for prompt₀ = (cl-second heading-info)
-             for prompt = (if (s-ends-with? " " prompt₀) prompt₀ (concat prompt₀ " "))
-             for options = (--map (make-my/option-from-string it) option-strings)
-             for is-open-ended? = (null options)
-             unless (member property seen-properties)
-             collect
-             (funcall prop-val-action
-                      (progn (push property seen-properties) property)
-                      (if is-open-ended?
-                          (read-from-minibuffer prompt)
-                        (cl-incf max-possible-score (apply #'max (mapcar #'my/option-score options)))
-                        ;; If the user presses “C-.” they toggle on “note entry”.
-                        (let (note-has-been-requested
-                              (my/note-map (make-sparse-keymap)))
-                          (define-key my/note-map (kbd "C-.")
-                                      (lambda () (interactive)
-                                        (setq note-has-been-requested (not note-has-been-requested))
-                                        (message (if note-has-been-requested "[You can enter a note after making a selection!]"
-                                                   "[No entry note will be requested after selection.]"))))
-                          (set-keymap-parent my/note-map minibuffer-local-map) ;; So that ⟨ENTER⟩ finalises the minibuffer, and not a literal new line!
-                          (setq my/show_C-._message t)
-                          (minibuffer-with-setup-hook
-                              (lambda () (use-local-map (copy-keymap my/note-map)))
-                            (consult--read (--map (my/option-label it) options)
-                                           :prompt prompt
-                                           :require-match t
-                                           :annotate (lambda (label)
-                                                       (format "\t ⟨ %s ⟩" (my/option-description (assoc-by-label options label))))
-                                           ;; Initial message shown in minibuffer: This is a message, not default input string.
-                                           :state (lambda (action candidate)
-                                                    (when my/show_C-._message
-                                                      ;; Note: Did not work as expected: (equal action 'setup)
-                                                      (message (concat
-                                                                (propertize "Press" 'face `(bold (foreground-color . "grey")))
-                                                                (propertize " C-. " 'face '(bold (foreground-color . "maroon")))
-                                                                (propertize "to toggle entering a note after making a selection" 'face `(bold (foreground-color . "grey")))))))
-                                           :lookup (lambda (label _ _ _)
-                                                     (-let [option (assoc-by-label options label)]
-                                                       (cl-incf daily-score (my/option-score option))
-                                                       ;; If label ends in “…” or “C-.” pressed, prompt for a note.
-                                                       (when (or (s-ends-with? "…" label) note-has-been-requested)
-                                                         (setq my/show_C-._message nil)
-                                                         (-let [note (s-trim (read-from-minibuffer "Enter an explanatory note [ENTER to skip] "))]
-                                                           (unless (s-blank? note)
-                                                             (setf (my/option-description option) note))))
-                                                       (pretty-print option)))))))))))
-      ;; Prepend a computed “daily score” property. Hopefully this value increases with time.
-      (cons
-       (funcall prop-val-action "Daily␣score"
-                (thread-last daily-score
-                             float
-                             ;; Note:  (thread-last x (/ max) (/ 100)) = (/ 100 (/ max x)) = (* 100 (/ x max))
-                             (/ max-possible-score)
-                             (/ 100)
-                             (format "%.2f%%")))
-       properties))))
-
-
-
-
-(defun my/org-align-property-values ()
-  "Align Org property drawer by property name, then a digit, then on “--” markers.
-
-Further reading:
-→ https://pragmaticemacs.wordpress.com/2016/01/16/aligning-text/
-→ https://blog.lambda.cx/posts/emacs-align-columns/
-"
-  (interactive)
-  (save-excursion
-    ;; Restrict to active region or current drawer
-    (let* ((beg (if (use-region-p)
-                    (region-beginning)
-                  (save-excursion
-                    (re-search-backward "^:PROPERTIES:" nil t)
-                    (point))))
-           (end (if (use-region-p)
-                    (region-end)
-                  (save-excursion
-                    (re-search-forward "^:END:" nil t)
-                    (point)))))
-      ;; Pass 0: Align on property key, ie according to the first space
-      (align-regexp beg end " " 0) ;; This works in general, to align Org properties: “M-x align-regexp ⟨RET⟩ ⟨SPACE⟩ ⟨RET⟩”
-      ;; Pass 1: Align on the first ‘score value’: The first possibly negative number after a colon and whitespace.
-      (execute-kbd-macro (kbd "C-u M-x align-regexp RET :\\(\\s-*\\) [-]?[0-9]+ RET RET RET n"))
-      (align-regexp beg end ":\\(\\s-*\\) [-]?[0-9]+")
-      ;; Pass 2: Align on all `--`
-      (execute-kbd-macro (kbd "C-u M-x align-regexp RET \\(\\s-*\\)-- RET RET RET y"))
-
-      (my/org-sort-properties))))
-
-(defun my/org-sort-properties ()
-  "To be used in my ‘review’ captures."
-  (beginning-of-buffer)
-  (search-forward ":CREATED:")
-  (forward-line)
-  (-let [start (point)]
-    (search-forward ":END:")
-    (beginning-of-line)
-    (sort-lines nil start (point))))
-
-) ;; End 😴 — deferred questionnaire infrastructure
-
-#+end_src
+The daily-review questionnaire infrastructure ---the ~my/option~
+struct, the ~my/daily-review-questionnaire~, ~my/read-daily-review-properties~,
+and the property-aligning helpers--- used to live here, deferred behind
+~(😴 progn …)~.  That deferral defined them only after ten seconds of
+idle, so a review fired sooner found ~my/read-daily-review-properties~
+void and silently aborted.  We axed that whole cluster from here and
+moved it into ~WR.org~ (tangled eagerly to ~wr.el~), the sole file that
+uses it ---see the /Daily-review questionnaire infrastructure/ section
+there.  This keeps the review self-contained and defined when loaded.
 
 *** Capture method
 :PROPERTIES:
@@ -18710,12 +18655,12 @@ upward* --- from "Planned" to "In Progress," from "In Progress" to
 "Completed."  Two accountability checks automate this:
 
 1. *Completed vs last week's In Progress*
-   (=my/weekly-review--insert-completed-accountability=): did we
+   (=wr--insert-completed-accountability=): did we
    /finish/ what was already underway?  In Progress items were active
    work --- they should be done by now.
 
 2. *In Progress vs last week's Planned*
-   (=my/weekly-review--insert-in-progress-accountability=): did we
+   (=wr--insert-in-progress-accountability=): did we
    /start/ what we promised to do?  Planned items that never entered
    In Progress are broken promises.
 
@@ -18763,7 +18708,7 @@ estimate of this whole thing drifting?"  Summing daily Efforts
 would conflate the two --- we'd lose the strategic estimate the
 moment we started breaking the ticket into days.
 
-So =my/jira-tickets-clocked-in-range= reads Effort from the Jira
+So =wr--jira-tickets-clocked-in-range= reads Effort from the Jira
 ancestor heading only.  Clocked minutes, by contrast, are summed
 across every descendant --- parent and =:Task:= children alike ---
 because /all/ the week's work on the ticket is what we're weighing
@@ -18776,1221 +18721,7 @@ indirection in the plan?), chronic overestimate (padding the
 estimate out of fear?), or on-target (the estimate is working --- do
 more of it).
 
-#+begin_src emacs-lisp :tangle init.el
-;; ═══════════════════════════════════════════════════════════════════════
-;; Weekly Review — Progressive Phases
-;; ═══════════════════════════════════════════════════════════════════════
-;;
-;; Phase 1 (reviews 0–3): Starter — clock report, 3 reflections, L5
-;;                         check, archive nudge. Just enough to build
-;;                         the habit.
-;; Phase 2 (reviews 4–7): Add life scores (Social, Faith, Marriage,
-;;                         Health) and a random reflection question.
-;; Phase 3 (reviews 8+):  Full template with forward planning,
-;;                         commit steps, and daily score table.
-;;
-;; The counter persists via savehist so it survives restarts.
-
-(defvar my/weekly-review-count 0
-  "How many weekly reviews we’ve completed. Drives progressive unlocks.")
-
-(defvar my/weekly-review-last-week nil
-  "ISO week number of the last completed review, to avoid double-counting.")
-
-;; Persist the counter across Emacs restarts.
-(with-eval-after-load 'savehist
-  (add-to-list 'savehist-additional-variables 'my/weekly-review-count)
-  (add-to-list 'savehist-additional-variables 'my/weekly-review-last-week))
-
-(defun my/weekly-review-phase ()
-  "Return the current review phase (1, 2, or 3)."
-  (cond ((< my/weekly-review-count 4) 1)
-        ((< my/weekly-review-count 8) 2)
-        (t 3)))
-
-(defun my/weekly-review-done-this-week-p ()
-  "Non-nil if a weekly review was already completed this ISO week."
-  (equal my/weekly-review-last-week (ts-week-of-year (ts-now))))
-
-(defun my/weekly-review--increment-counter ()
-  "Bump the review counter and record the current week.
-Also, at phase boundaries, nudge the user to unlock more."
-  (let ((week♯ (ts-week-of-year (ts-now))))
-    (unless (equal my/weekly-review-last-week week♯)
-      (cl-incf my/weekly-review-count)
-      (setq my/weekly-review-last-week week♯)
-      ;; Phase-boundary nudges
-      (when (eq system-type 'darwin)
-        (cond
-         ((= my/weekly-review-count 4)
-          (non-blocking-message-box
-           :title "Weekly Review"
-           :content "You’ve completed 4 reviews — nice streak! Phase 2 unlocked: life scores (Social, Faith, Marriage, Health) will appear next week."
-           :buttons '(:Sweet! nil)))
-         ((= my/weekly-review-count 8)
-          (non-blocking-message-box
-           :title "Weekly Review"
-           :content "8 reviews done! Phase 3 unlocked: the full review template with forward planning, commit steps, and daily score trends. You’ve built the habit."
-           :buttons '(:Let’s\ go! nil))))))))
-
-
-(😴 progn ;; Defer the keybinding and capture template — not needed at startup.
-
-    ;; =======================================================================
-    ;; Weekly Review -- extracted helper functions
-    ;;
-    ;; Each `my/weekly-review--insert-*' inserts its section at point.
-    ;; Extracting them from the capture template keeps `def-capture' readable.
-    ;; =======================================================================
-
-    (defun my/weekly-review--heading () ;; From Chaos to Clarity!
-      "Return the Org capture template string for this week's review entry.
-This is used as the TEMPLATE argument to `def-capture', so it must
-return a string — not insert anything.  `org-capture' expands %T
-into an active timestamp.
-
-The heading is SCHEDULED for the moment the review begins, with a
-2h Effort estimate, so that `my/validate-week' sees the review
-itself as a first-class block on today's calendar.  A Monday
-weekly review that quietly eats 2h is the single most common way
-Monday ends up overcommitted."
-      (format (concat "* Weekly Review & Weekly Resolution ♯%s :%s:Weekly:Review:\n"
-                      "SCHEDULED: <%s>\n"
-                      ":PROPERTIES:\n"
-                      ":CREATED: %%T\n"
-                      ":Effort: 2:00\n"
-                      ":WHY_PROMISE: A progress report is a promise report. Your word is on the line.\n"
-                      ":WHY_REVIEW: Ensure everything is on track! Be proactive, not reactive!"
-                      " Be in control of my life! 😌 Have a sense of closure for last week,"
-                      " to start this week on a positive note! ☺️\n"
-                      ":WHY_TERSE: Be specific, tangible, and observable. Use numbers, names, and dates."
-                      " Report only essentials. Reference other documents if necessary"
-                      " but leave out definitions, descriptions, and B.S."
-                      " A progress report is just the headlines, not a Sunday edition.\n"
-                      ":PHASE: %s\n"
-                      ":END:\n\n"
-                      "/Declare your goals. Confront your results. Adjust to living in reality./\n"
-                      "/Be specific, tangible, and observable. Use numbers, names, and dates./\n"
-                      "/Keep it to one page. Report only essentials — headlines, not a Sunday edition./\n")
-              (ts-week-of-year (ts-now))
-              (ts-month-name (ts-now))
-              (format-time-string "%Y-%m-%d %a %H:%M")
-              (my/weekly-review-phase)))
-
-
-
-    (defun my/weekly-review--insert-life-scores ()
-      "Phase 2+: prompt for Social, Faith, Marriage, Health scores.
-       Inserts the composite daily score into the heading and aligns properties."
-      (when (>= (my/weekly-review-phase) 2)
-        (my/read-daily-review-properties
-         :questionnaire '(("SocialScore: Did I see family *and* did I call or message a friend?"
-                           " 0  --  No             --  What am I doing with my life?"
-                           " 1  --  Yes…           --  Sweet, who was it? What did you do?")
-                          ("FaithScore: Did I go to this Mosque this week? Or read passages from the Quran?"
-                           " 0  --  No             --  What am I doing with my life?"
-                           " 1  --  Yes…           --  Sweet, what did you do?")
-                          ("MarriageScore: How are things with my wife?"
-                           "-1  --  Abysmal Low     --  I hate life."
-                           " 0  --  Low             --  What am I doing with my life?"
-                           " 1  --  Medium          --  Things are OK."
-                           " 2  --  High            --  I love my life ᕦ( ᴼ ڡ ᴼ )ᕤ"
-                           " 3  --  Extremely High  --  I’m king of the world!")
-                          ("HealthScore: Did I go for a run or do a workout this week?"
-                           " 0  --  No             --  What am I doing with my life?"
-                           " 1  --  Yes…           --  Sweet, what did you do?"))
-                                        ; 📊 Other metrics to consider keeping track of:
-                                        ; ⇒ Hours worked
-                                        ; ⇒ Tasks completed
-         :prop-val-action (lambda (property value) (org-set-property property value)))
-        ;; Add Daily Score to the start of the headline
-        (beginning-of-buffer)
-        (org-beginning-of-line)
-        (insert (format "﴾%s﴿ " (org-entry-get (point) "Daily␣score")))
-        (my/org-align-property-values)))
-
-    (defun my/weekly-review--insert-commit-lint ()
-      "Phase 3: insert commit and lint checklist for closing out last week."
-      (when (>= (my/weekly-review-phase) 3)
-        (insert
-         (let* ((♯lines (save-restriction (widen) (count-lines (point-min) (point-max))))
-                (last-time (s-trim (shell-command-to-string "git log -1 --pretty=%s")))
-                ;; Note that there's no `git push' since this is local ---Github may expose my notes to AI, no thank-you.
-                (save-incantation (format "git add .; git commit -m 'Weekly Review Start, save %s lines on %s'" ♯lines  (ts-format))))
-           (lf-string "
-       ,***** Closing up last week
-
-       ,****** TODO ⟨0⟩ Commit last week         [0%]
-
-       + [ ] Commit & push all the changes before the review
-
-         \t 🤖 Last time ∷ " ${last-time} "
-         \t 🛋️ my-life.org line count ∷ ${♯lines}
-         \t   # If it’s significantly less, then look at diff to ensure I didn’t lose anything important.
-         \t ⁉️ [[elisp:(shell-command-to-string \"${save-incantation}\")][Click to commit!]]
-
-       + [ ] ⁉️ [[elisp:(progn (widen) (funcall-interactively #'org-lint))][Lint my-life.org]]
-
-         \t Importantly this mitigates [[https://en.wikipedia.org/wiki/Link_rot][link rot]]
-         \t and ensures that when I do bulk find-replace actions that I haven’t
-         \t royally messed things up.
-")))))
-
-
-    (defun my/weekly-review--insert-clock-visuals ()
-      "Insert the clock report and pop open the chord/sankey diagram."
-      ;; (save-restriction (widen)  (org-clock-report))
-      (insert "For additional context, see browser for interactive diagram of where the time went! ⏰")
-      ;; Pop open the chord/sankey diagram for a visual overview.
-      (my/clock-diagram))
-
-    (defun my/weekly-review--insert-git-commits ()
-      "Insert a numbered list of git commits merged this week.
-Each line links to magit-show-commit for the full diff."
-      (-let [raw (let ((default-directory my\work-dir))
-                   (string-trim
-                    (shell-command-to-string
-                     "git log --author=\"Musa\" --since=\"7 days ago\" --format=\"%h\t%s\" --no-merges")))]
-        (insert "\n\n*Commits merged this week:*\n"
-                (if (string-empty-p raw)
-                    "/(None yet — keep shipping!)/\n"
-                  (-let [n 0]
-                    (concat
-                     "#+begin_quote\n"
-                     (mapconcat
-                      (lambda (line)
-                        (-let [(hash subject) (s-split-up-to "\t" line 1)]
-                          (format "%d. %s 📚 [[elisp:(let ((default-directory my\\work-dir)) (magit-show-commit \"%s\"))][Details]]"
-                                  (cl-incf n) subject hash)))
-                      (s-lines raw) "\n")
-                     "\n#+end_quote\n"))))))
-
-    (defun my/weekly-review--format-effort-suffix (clocked-mins effort-mins)
-      "Return a ` (Xh YYm clocked / Xh YYm est., ±Xh YYm SIGN)' suffix string.
-When EFFORT-MINS is zero (no estimate on the ticket heading),
-fall back to the bare ` (Xh YYm)' clocked-only form — we omit
-the estimate noise rather than pretend zero was the plan.
-A delta within ±5 minutes is reported as `on target'; wider
-gaps are `over' or `under'."
-      (let* ((ch (/ clocked-mins 60))
-             (cm (% clocked-mins 60)))
-        (if (zerop effort-mins)
-            (format " (%dh %02dm)" ch cm)
-          (let* ((eh (/ effort-mins 60))
-                 (em (% effort-mins 60))
-                 (delta (- clocked-mins effort-mins))
-                 (adelta (abs delta))
-                 (dh (/ adelta 60))
-                 (dm (% adelta 60))
-                 (sign (cond ((<= adelta 5) "±")
-                             ((> delta 0)  "+")
-                             (t            "-")))
-                 (word (cond ((<= adelta 5) "on target")
-                             ((> delta 0)  "over")
-                             (t            "under"))))
-            (format " (%dh %02dm clocked / %dh %02dm est., %s%dh %02dm %s)"
-                    ch cm eh em sign dh dm word)))))
-
-    (defun my/weekly-review--insert-jira-tickets ()
-      "Insert a summary of Jira tickets worked on this week.
-Shows ticket ID, title, Gerrit status, time spent, and — when the
-Jira heading carries an `Effort' property — the estimate and the
-clocked-vs-estimated delta.  The delta is the whole point: it
-demonstrates where the week's planning assumptions drifted."
-      (let* ((end-date (format-time-string "%Y-%m-%d"))
-             (start-date (format-time-string
-                          "%Y-%m-%d"
-                          (time-subtract (current-time)
-                                         (days-to-time 7))))
-             (tickets (my/jira-tickets-clocked-in-range start-date end-date)))
-        (when tickets
-          ;; Titles come from the work-item cache (populated by
-          ;; org-agenda-gerrit-refresh) or from clock headings — no
-          ;; additional Jira API calls needed.
-          (insert "\n\n*Jira tickets worked on this week:*\n#+begin_quote\n")
-          (let ((total-minutes 0)
-                (total-effort-minutes 0)
-                (tickets-with-effort 0)
-                (n 0))
-            (dolist (entry tickets)
-              (let* ((ticket (car entry))
-                     (title (or (org-agenda-gerrit--get-jira-title ticket)
-                                ('heading (cdr entry))))
-                     (minutes ('minutes (cdr entry)))
-                     (effort-minutes (or ('effort-minutes (cdr entry)) 0))
-                     (status (my/progress-pulse--ticket-status ticket)))
-                (cl-incf total-minutes minutes)
-                (unless (zerop effort-minutes)
-                  (cl-incf total-effort-minutes effort-minutes)
-                  (cl-incf tickets-with-effort))
-                (insert (format "%d. *%s* %s -- %s%s\n"
-                                (cl-incf n) ticket title status
-                                (my/weekly-review--format-effort-suffix
-                                 minutes effort-minutes)))))
-            ;; Aggregate: only show the est./delta fold-in when at least
-            ;; one ticket carried an estimate; otherwise the line stays
-            ;; the same as before.
-            (if (zerop tickets-with-effort)
-                (insert (format "\nTotal: %dh %02dm across %d tickets\n"
-                                (/ total-minutes 60) (% total-minutes 60)
-                                (length tickets)))
-              (let* ((delta (- total-minutes total-effort-minutes))
-                     (adelta (abs delta))
-                     (sign (cond ((<= adelta 5) "±")
-                                 ((> delta 0)  "+")
-                                 (t            "-")))
-                     (word (cond ((<= adelta 5) "on target")
-                                 ((> delta 0)  "over")
-                                 (t            "under"))))
-                (insert (format (concat "\nTotal: %dh %02dm clocked / %dh %02dm est."
-                                        " across %d tickets (%s%dh %02dm %s,"
-                                        " %d estimated)\n")
-                                (/ total-minutes 60) (% total-minutes 60)
-                                (/ total-effort-minutes 60) (% total-effort-minutes 60)
-                                (length tickets)
-                                sign (/ adelta 60) (% adelta 60) word
-                                tickets-with-effort)))))
-          (insert "#+end_quote\n"))))
-
-
-    (defun my/weekly-review--promise-section-body ()
-      "Return the body text of the current Org heading (up to the first child).
-Skips the property drawer; strips Org comments."
-      (save-excursion
-        (org-end-of-meta-data t)
-        (let* ((body-start (point))
-               (body-end (save-excursion
-                           (if (org-goto-first-child)
-                               (point)
-                             (org-end-of-subtree t)
-                             (point))))
-               (raw (buffer-substring-no-properties body-start body-end)))
-          (->> raw
-               ;; Axe Org comments (lines starting with #)
-               (replace-regexp-in-string "^#.*\n?" "")
-               (replace-regexp-in-string "\n\\{3,\\}" "\n\n")
-               string-trim))))
-
-    (defun my/weekly-review--promise-cleaned-text ()
-      "Extract the Weekly Promise for Slack posting.
-Walks the Org tree structurally: for each direct child of the
-Weekly Promise heading, gathers the title (bolded) and body text
-while skipping :private:-tagged children entirely."
-      (save-excursion
-        (goto-char (point-min))
-        (let (sections)
-          (when (org-goto-first-child)
-            (while (progn
-                     (unless (member "private" (org-get-tags nil t))
-                       (let ((title (org-get-heading t t t t))
-                             (body  (my/weekly-review--promise-section-body)))
-                         (push (if (string-empty-p body)
-                                   (format "*%s*" title)
-                                 (format "*%s*\n%s" title body))
-                               sections)))
-                     (org-get-next-sibling))))
-          (string-trim
-           (mapconcat #'identity (nreverse sections) "\n\n")))))
-
-    (defun my/weekly-review--monday-standup-body ()
-      "Return the body text under the Monday Standup heading.
-This is the content between the property drawer and the first
-child heading (i.e., the user-edited standup text, not the
-auto-generated sub-sections)."
-      (save-excursion
-        (goto-char (point-min))
-        (unless (re-search-forward "^\\*+ Monday Standup" nil t)
-          (user-error "No 'Monday Standup' heading found"))
-        (my/weekly-review--promise-section-body)))
-
-    (defun my/weekly-review--archive-standup-to-org ()
-      "Copy the Monday Standup body into the Standups tree.
-Prepends a dated entry under 'Daily Standup Planning', mirroring
-what `my/standup' does for daily entries.  If today's entry already
-exists, it is replaced with the (potentially updated) content."
-      (let ((body (my/weekly-review--monday-standup-body))
-            (today-heading (format-time-string "*** <%Y-%m-%d %a>")))
-        (save-excursion
-          (find-file org-default-notes-file)
-          (widen)
-          (goto-char (point-min))
-          (unless (re-search-forward
-                   "^\\*+ .*Daily Standup Planning" nil t)
-            (error "Could not find '** ... Daily Standup Planning' heading"))
-          (org-narrow-to-subtree)
-          (org-end-of-meta-data t)
-          ;; Axe existing entry for today, if present.
-          (when (re-search-forward
-                 (concat "^" (regexp-quote today-heading)) nil t)
-            (org-back-to-heading t)
-            (let ((beg (point))
-                  (end (save-excursion (org-end-of-subtree t t) (point))))
-              (delete-region beg end)))
-          ;; Insert at the top (after metadata, before first child).
-          (org-end-of-meta-data t)
-          (when (re-search-forward "^\\*\\*\\* " nil t)
-            (goto-char (match-beginning 0)))
-          (insert today-heading "\n\n" body "\n\n")
-          (widen)
-          (save-buffer))))
-
-    (defun my/weekly-review--publish-promise ()
-      "Publish the Weekly Promise: copy to clipboard, open #standups, archive to Org.
-Fail-closed: `my/validate-week' runs first and aborts (via
-`user-error') if the coming week is un-schedulable — no clipboard
-mutation, no browser navigation, no archive write.  A promise
-you cannot deliver on is worse than no promise at all."
-      (interactive)
-      (unless current-prefix-arg (my/validate-week))
-      (let ((text (my/weekly-review--promise-cleaned-text)))
-        ;; 1. Convert Org → Slack mrkdwn and copy to clipboard.
-        (my/copy-as-slack text)
-        ;; 2. Open #standups in the browser.
-        (browse-url my\standups-channel-url)
-        ;; 3. Archive the Monday Standup body into the Standups org tree.
-        (my/weekly-review--archive-standup-to-org)
-        (message "Weekly promise copied to clipboard & archived! Paste it into #standups.")))
-
-    (defun my/weekly-review--ensure-full-fetch ()
-      "Kick off a full Gerrit/Jira re-fetch (all statuses).
-Called early in the weekly review capture template so the async
-SSH queries run in parallel with the interactive life-score and
-social-reminder steps.  By the time `week-ticket-data’ needs
-the cache, the fetch is usually done.
-
-Sets `org-agenda-gerrit--fetch-all-p’ so the coordinator includes
-`assigned’ and `jira-active’ queries that the daily fetch skips."
-      (unless org-agenda-gerrit-fetching
-        (setq org-agenda-gerrit--fetch-all-p t
-              org-agenda-gerrit-data nil)
-        (org-agenda-gerrit-refresh)))
-
-    (defun my/weekly-review--week-ticket-data ()
-      "Gather and partition this week’s clocked and cached work items.
-Returns a plist with keys :in-progress-clocked, :todo-clocked,
-:extra-wip, and :extra-todo.
-
-All data comes from local sources: clock entries in Org and the
-work-item cache (`org-agenda-gerrit-data’) populated by
-`org-agenda-gerrit-refresh’.  The full fetch is kicked off early
-by `my/weekly-review--ensure-full-fetch’; here we just wait
-for it to complete."
-      ;; Wait for the async fetch (kicked off by ensure-full-fetch)
-      ;; to populate the cache.  The life scores + social reminder
-      ;; steps typically buy enough wall-clock time, but if not,
-      ;; spin-wait with `sit-for’ so Emacs can process sentinels.
-      (let ((deadline (+ (float-time) 60))) ;; 60s timeout
-        (while (and (not org-agenda-gerrit-data)
-                    org-agenda-gerrit-fetching
-                    (< (float-time) deadline))
-          (sit-for 0.2)))
-      (let* ((end-date (format-time-string "%Y-%m-%d"))
-             (start-date (format-time-string
-                          "%Y-%m-%d"
-                          (time-subtract (current-time)
-                                         (days-to-time 7))))
-             (clocked (my/jira-tickets-clocked-in-range start-date end-date))
-             (clocked-ids (mapcar #'car clocked))
-             ;; Partition clocked tickets by status.
-             (in-progress-clocked
-              (--filter (let ((s (my/progress-pulse--ticket-status (car it))))
-                          (not (or (string= "MERGED" s) (string= "TODO" s))))
-                        clocked))
-             (todo-clocked
-              (--filter (string= "TODO" (my/progress-pulse--ticket-status (car it)))
-                        clocked))
-             ;; Work items from the cache that weren’t clocked this week.
-             ;; These are already fetched by org-agenda-gerrit-refresh — no
-             ;; additional Jira/Gerrit calls needed.
-             (all-items (or (:items org-agenda-gerrit-data) nil))
-             (extra-items
-              (--filter (and (:jira it)
-                             (not (member (:jira it) clocked-ids)))
-                        all-items))
-             ;; Partition by work-item status.
-             (extra-wip
-              (--filter (memq (:status it)
-                              '(wip my-needing-action reviews-needed jira-active))
-                        extra-items))
-             (extra-todo
-              (--filter (memq (:status it)
-                              '(todo assigned))
-                        extra-items)))
-        (list :in-progress-clocked in-progress-clocked
-              :todo-clocked        todo-clocked
-              :extra-wip           extra-wip
-              :extra-todo          extra-todo)))
-
-
-    (defun my/weekly-review--decentre (text)
-      "Strip the leading centering padding from each line of TEXT.
-`work-item-help-echo' centres its output via
-`org-agenda-gerrit-help-echo-wrap' for the minibuffer (matching
-olivetti's visual rhythm).  In the weekly
-review we insert hints into an Org buffer where that padding is
-just wasted horizontal space.  Uses `replace-regexp-in-string' so
-text properties (faces) are preserved."
-      (replace-regexp-in-string "^ +" "" text))
-
-    (defun my/weekly-review--insert-action-hint (ticket)
-      "Insert an indented, face-preserving action hint for TICKET.
-Looks up TICKET in the work-item cache and, if found, inserts
-the `work-item-help-echo' hint below the current line — the same
-context-sensitive advice that appears in the agenda minibuffer,
-with its three-layer face hierarchy (bold action, dimmed metadata,
-colour-coded nudge) intact.  Centering padding is stripped."
-      (when-let* ((items (:items org-agenda-gerrit-data))
-                  (item (--first (equal ticket (:jira it)) items))
-                  (hint (my/weekly-review--decentre (work-item-help-echo item))))
-        (insert "   -> " hint "\n")))
-
-    (defun my/weekly-review--insert-numbered-items (items &optional counter)
-      "Insert ITEMS as a numbered Org list with action hints.
-Each work-item is rendered via `work-item-to-string' with the \"🔴 \"
-prefix removed (weekly review sections convey urgency structurally).
-Below each item, an indented line shows the `work-item-help-echo'
-hint — the same context-sensitive action advice that appears in the
-agenda minibuffer, with its propertized faces (bold action, dimmed
-metadata, colour-coded nudge) preserved.
-COUNTER, when non-nil, should be a cons cell whose `car' is the
-current count — it is mutated in place so callers can continue
-numbering across multiple calls.  Returns the final count."
-      (let ((n (if counter (car counter) 0)))
-        (dolist (item items)
-          (insert (format "%d. %s\n"
-                          (cl-incf n)
-                          (string-remove-prefix "🔴 " (work-item-to-string item))))
-          (when-let* ((hint (my/weekly-review--decentre
-                             (work-item-help-echo item))))
-            (insert "   -> " hint "\n")))
-        (when counter (setcar counter n))
-        n))
-
-    ;; Usage:
-    ;;   (my/org-insert-heading :child "Title" :WHY "reason" :body "Body text")
-    ;;   (my/org-insert-heading :sibling "Title")
-    ;;   (my/org-insert-heading :uncle "Title" :FOO "bar")
-    ;;   (my/org-insert-heading :aunt "Title")  ;; same as :uncle
-    ;;
-    ;; The first keyword is the relation (:child, :sibling, :uncle, :aunt).
-    ;; The string immediately after is the heading title.
-    ;; Remaining keyword pairs become properties — except :body, whose
-    ;; value is inserted as text after the property drawer.
-    (defun my/org-insert-heading (relation title &rest props)
-      "Insert an Org heading at RELATION (:child, :sibling, :uncle, :aunt).
-TITLE is the heading text.  Remaining PLIST keyword pairs become
-properties, except :body whose value is inserted after the drawer.
-CREATED is set automatically (suppressing `org-insert-heading-hook'
-to avoid firing `my/insert-CREATED-property' in non-Org buffers).
-
-For :child, the heading is appended after the parent's subtree
-content (i.e., after existing children), not before them."
-      (let ((org-insert-heading-hook nil)
-            ;; Should org-insert-heading leave a blank line before new heading? Yes!
-            (org-blank-before-new-entry '((heading . t))))
-        (org-insert-heading-respect-content))
-      (pcase relation
-        (:child   (org-demote))
-        (:sibling nil)
-        ((or :uncle :aunt) (org-promote)))
-      (insert title)
-      ;; Set CREATED (mirroring my/insert-CREATED-property) then caller props.
-      (org-set-property "CREATED" (format-time-string "[%Y-%m-%d %a %H:%M]"))
-      (map-do (lambda (prop val) (unless (equal prop :body) (org-set-property (substring (symbol-name prop) 1) val))) props)
-      (re-search-forward ":END:")
-      (insert "\n\n")
-      (-when-let (body (:body props))(insert body) (insert "\n\n")))
-
-
-
-    (defun my/weekly-review--extract-jira-ids (beg end)
-      "Extract all Jira ticket IDs (e.g., PROJ-123) between BEG and END.
-Returns a deduplicated list of uppercase strings."
-      (let (ids)
-        (save-excursion
-          (goto-char beg)
-          (while (re-search-forward
-                  (concat "\\b\\(" (regexp-opt my\jira-project-prefixes)
-                          "-[0-9]+\\)") end t)
-            (push (upcase (match-string 1)) ids)))
-        (delete-dups (nreverse ids))))
-
-    (defun my/weekly-review--previous-section-jiras (heading-re)
-      "Return Jira IDs from HEADING-RE in the previous weekly review.
-HEADING-RE is a regexp matching the section heading (e.g.,
-\"^\\\\*+ 📆 Planned\").  The previous review is identified as the
-second-most-recent match (newest-first); the first is the review
-currently being written.  Returns nil if no previous review exists."
-      (save-excursion
-        (goto-char (point-min))
-        (when (search-forward "🌿 Reviews 🌱" nil t)
-          (let ((parent-end (save-excursion (org-end-of-subtree t t)))
-                (positions nil))
-            (save-excursion
-              (while (re-search-forward heading-re parent-end t)
-                (push (point) positions)))
-            (when (>= (length positions) 2)
-              (let* ((pos (1 positions))
-                     (end (save-excursion
-                            (goto-char pos)
-                            (org-end-of-subtree t t))))
-                (my/weekly-review--extract-jira-ids pos end)))))))
-
-    (cl-defun my/weekly-review--insert-accountability
-        (&key prev-heading current-headings motto success-msg fail-verb)
-      "Generic accountability check between weekly review sections.
-PREV-HEADING is the regexp for last week's source section.
-CURRENT-HEADINGS is a list of regexps for this week's target sections
-\(items appearing in ANY of them count as progressed).
-MOTTO is the Org comment inserted before the result.
-SUCCESS-MSG is the 😄 message when nothing is missed.
-FAIL-VERB is the action word for the 😦 message (e.g., \"get these
-done\" or \"start these\")."
-      (let ((promised (my/weekly-review--previous-section-jiras prev-heading)))
-        (when promised
-          (let* ((current-ids
-                  (-mapcat
-                   (lambda (re)
-                     (save-excursion
-                       (when (re-search-backward re nil t)
-                         (let ((beg (point))
-                               (end (save-excursion
-                                      (org-end-of-subtree t t))))
-                           (my/weekly-review--extract-jira-ids beg end)))))
-                   current-headings))
-                 (missed (-difference promised current-ids)))
-            (insert (format " # Try to move items upward: %s\n" motto))
-            (if (null missed)
-                (insert (propertize success-msg
-                                    'face '(bold (:foreground "sea green")))
-                        "\n")
-              (insert (propertize
-                       (format "😦 You promised to %s, but failed to do so: %s"
-                               fail-verb (string-join missed ", "))
-                       'face '(bold (:foreground "orange red")))
-                      "\nWhy? What happened!? Did you underestimate the effort"
-                      " required or did you get sidetracked helping someone else?"
-                      " That's useful info to surface in the report!\n"))))))
-
-    (defun my/weekly-review--insert-completed-accountability ()
-      "Accountability: did we finish last week's In Progress items?"
-      (my/weekly-review--insert-accountability
-       :prev-heading    "^\\*+ 🔨 In Progress"
-       :current-headings '("^\\*+ ✅ Completed")
-       :motto           "from \"In Progress\" to \"Completed.\""
-       :success-msg     "😄 Everything that was In Progress last week, you actually shipped!"
-       :fail-verb       "get these done"))
-
-    (defun my/weekly-review--insert-in-progress-accountability ()
-      "Accountability: did we start last week's Planned items?"
-      (my/weekly-review--insert-accountability
-       :prev-heading    "^\\*+ 📆 Planned"
-       :current-headings '("^\\*+ 🔨 In Progress" "^\\*+ ✅ Completed")
-       :motto           "from \"Planned\" to \"In Progress.\""
-       :success-msg     "😄 Everything you planned last week, you actually started!"
-       :fail-verb       "start these"))
-
-    (defun my/weekly-review--status-display (sym)
-      "Return a human-readable string for a work-item cache status SYM.
-Mirrors the pcase in `my/progress-pulse--ticket-status' but takes a
-raw status symbol instead of a ticket ID — reused for the ⚠️
-conflict prefix in `insert-completed' (where we already have the
-sibling work-item's status in hand and need not re-query the cache)."
-      (pcase sym
-        ('please-review     "IN REVIEW")
-        ('wip               "IN PROGRESS")
-        ('my-needing-action "NEEDS ACTION")
-        ('reviews-needed    "REVIEWS NEEDED")
-        ('todo              "TODO")
-        ('assigned          "ASSIGNED")
-        ('jira-active       "JIRA ACTIVE")
-        (_                  (upcase (symbol-name sym)))))
-
-    (defun my/weekly-review--done-jira-ids ()
-      "Return the set of Jira IDs that Jira considers Done this week.
-Drawn from the `done' section of the work-item cache — populated by
-the JQL `assignee = me AND statusCategory = Done AND resolved >= -7d'.
-This set is the ground truth for the ✅ Completed section, and is
-also subtracted from 🔨 In Progress / 🚧 Impediments / 📆 Planned
-so a resolved ticket doesn't linger in the follow-on sections with
-a stale Gerrit cache entry."
-      (when-let* ((items (:items org-agenda-gerrit-data)))
-        (-distinct
-         (--map (:jira it) (--filter (eq 'done (:status it)) items)))))
-
-    (defun my/weekly-review--insert-completed ()
-      "Insert the Completed section: Jira tickets resolved in the past 7 days.
-Ground truth is Jira — the JQL
-`assignee = currentUser() AND statusCategory = Done AND resolved >= -7d'
-feeds the `done' section of the work-item cache, and every hit there
-lands here.  Local clock entries and git-log commits no longer gate
-inclusion — we missed genuinely-Done tickets that weren't clocked
-locally, and leaked please-review / my-needing-action tickets whose
-only qualification was a commit by Musa in the last fortnight.
-
-When a Done ticket's Jira ID *also* appears in the cache under a
-non-terminal status (please-review, wip, …) we don't suppress the
-mismatch — the title is prefixed with a ⚠️ diagnostic.  Usually
-that means the Gerrit change footer referenced a different Jira,
-or a follow-up CL is still open.  Either way, the right place to
-learn about it is right here, during the weekly review."
-      (my/org-insert-heading :sibling "✅ Completed" :DESCRIPTION "what shipped this week")
-
-      (let* ((items (:items org-agenda-gerrit-data))
-             (done (--filter (eq 'done (:status it)) items))
-             (by-jira (--group-by (:jira it) items))
-             (n 0))
-        (if (null done)
-            (insert "- /(nothing resolved this week?! Really?! 🫣 Edit as needed)/\n")
-          (dolist (it done)
-            (let* ((ticket (:jira it))
-                   (title (:title it))
-                   (conflict-statuses
-                    (->> (cdr (assoc ticket by-jira))
-                         (--remove (eq 'done (:status it)))
-                         (--map (my/weekly-review--status-display (:status it)))
-                         (-distinct))))
-              (insert (format "%d. %s %s\n"
-                              (cl-incf n)
-                              (org-agenda-gerrit--format-jira-link ticket)
-                              (if conflict-statuses
-                                  (format "⚠️ {Jira Done but Gerrit still %s} — %s"
-                                          (string-join conflict-statuses ", ")
-                                          (or title ""))
-                                (or title ""))))))))
-
-      (my/org-insert-heading :child "What did I ship this week? :private:"
-                             :WHY "Recognise accomplishments, express self-gratitude, and debug!")
-      (my/weekly-review--insert-completed-accountability)
-      (my/weekly-review--insert-clock-visuals)
-      (my/weekly-review--insert-git-commits)
-      (my/weekly-review--insert-jira-tickets)
-      (insert (format "\n\n[[%s][🤔 Update Sprint Doc]]\n\n" my\sprint-doc-url))
-      (my/weekly-review--insert-archive))
-
-    (defun my/weekly-review--insert-in-progress (ticket-data &optional blocked-ids)
-      "Insert the In Progress section from TICKET-DATA plist.
-Renders clocked WIP tickets and un-clocked Jira items that are
-neither MERGED nor TODO.  BLOCKED-IDS excludes tickets that belong
-elsewhere: either 🚧 Impediments (please-review) or ✅ Completed
-(Jira marked them Done this week, even if Gerrit hasn't caught up)."
-      (my/org-insert-heading :uncle "🔨 In Progress" :DESCRIPTION "actively working on")
-      (let ((n 0))
-        ;; Clocked and actively in progress
-        (dolist (entry (:in-progress-clocked ticket-data))
-          (let* ((ticket (car entry))
-                 (title (or (org-agenda-gerrit--get-jira-title ticket)
-                            ('heading (cdr entry))))
-                 (status (my/progress-pulse--ticket-status ticket)))
-            (unless (member ticket blocked-ids)
-              (insert (format "%d. %s %s — %s\n"
-                              (cl-incf n)
-                              (if ticket
-                                  (org-agenda-gerrit--format-jira-link ticket)
-                                "")
-                              (or title "") status))
-              (when ticket
-                (my/weekly-review--insert-action-hint ticket)))))
-        ;; From work-item cache, not clocked, but actively in progress.
-        (let ((counter (cons n nil))
-              (extra (--filter (not (member (:jira it) blocked-ids))
-                               (:extra-wip ticket-data))))
-          (my/weekly-review--insert-numbered-items extra counter)
-          (setq n (car counter)))
-        (when (= n 0)
-          (insert "- /(None?! Really?! — Edit as needed) 🫣/\n")))
-      (insert "# - /(...design docs, discussion threads, or other non-Jira work?)/\n")
-      (my/org-insert-heading :child "Notes \t\t\t:private:"
-                             :body "1. ➕ Wins: What went well and why? ✅
-2. What could have caused things to go so well? Maybe I can duplicate this next week!
-3. Re-read [[https://jvns.ca/blog/brag-documents/][Get your work recognized: write a brag document]]")
-      (my/weekly-review--insert-in-progress-accountability)
-      (insert (format "\n\n[[%s][🤔 Update Sprint Doc]]\n\n" my\sprint-doc-url)))
-
-    (defun my/weekly-review--insert-reviewer-overload (items)
-      "Insert a reviewer-overload hint after the impediment ITEMS.
-Aggregates how many impediment items each reviewer appears on, then
-inserts a sentence like:
-
-  These impediments may be due to reviewer overload: Ali has 5,
-  Hassan has 3, and Hussain has 1 Gerrit items vying for their
-  attention, respectively.
-
-Each count is an Org link to the reviewer's full Gerrit attention
-dashboard — showing how overloaded they are across ALL of Gerrit,
-not just your changes.  This is the real bottleneck signal: a
-reviewer with 100 items in their attention set is not ignoring you,
-they are drowning."
-      ;; Collect unique reviewers from the impediment items.
-      (let ((user-names (make-hash-table :test 'equal)))
-        (dolist (item items)
-          (dolist (pair (:reviewer-users item))
-            (when (cdr pair)
-              (puthash (cdr pair) (car pair) user-names))))
-        (when (> (hash-table-count user-names) 0)
-          ;; Query Gerrit for each reviewer's FULL attention set size.
-          ;; This is the real overload signal — not just your changes.
-          (let ((entries nil))
-            (maphash
-             (lambda (uname full-name)
-               (let* ((query (format "attention:%s status:open -is:abandoned"
-                                     uname))
-                      (results (org-agenda-gerrit--query query '("--dependencies")))
-                      (count (length results)))
-                 (push (list full-name uname count) entries)))
-             user-names)
-            (setq entries (--sort (> (2 it) (2 other)) entries))
-            (let ((parts
-                   (-map
-                    (lambda (e)
-                      (let* ((name  (car (s-split " " (0 e))))
-                             (uname (1 e))
-                             (count (2 e))
-                             (url (format
-                                   "%s/q/attention:%s+status:open+-is:abandoned"
-                                   org-agenda-gerrit-base-url uname)))
-                        (format "%s has [[%s][%d]]" name url count)))
-                    entries)))
-              (insert (format
-                       "\nThese impediments may be due to reviewer overload: %s Gerrit %s vying for their attention, respectively.\n"
-                       (org-agenda-gerrit--format-reviewer-names parts)
-                       (if (= (length entries) 1) "item" "items"))))))))
-
-    (defun my/weekly-review--insert-impediments (&optional done-ids)
-      "Insert the Impediments section: outstanding reviews sorted by age.
-DONE-IDS is a list of Jira IDs already resolved this week — those
-tickets appear in ✅ Completed (possibly flagged with a ⚠️ Gerrit
-mismatch) and are suppressed here to avoid the double-listing."
-      (my/org-insert-heading :uncle "🚧 Impediments" :DESCRIPTION "who must do what by when?")
-      (let ((please-review
-             (when-let* ((items (:items org-agenda-gerrit-data)))
-               (--sort (< (or (:age it) most-positive-fixnum)
-                          (or (:age other) most-positive-fixnum))
-                       (--filter (and (eq 'please-review (:status it))
-                                      (not (member (:jira it) done-ids)))
-                                 items)))))
-        (if (null please-review)
-            (insert "# - /(none — no outstanding reviews!)/\n")
-          (my/weekly-review--insert-numbered-items please-review)
-          (my/weekly-review--insert-reviewer-overload please-review)))
-      (insert "# - /(...design docs, discussion threads, or other non-Jira work?)/\n")
-
-      (my/org-insert-heading :child "Notes \t\t\t:private:"
-                             :body (concat "
-
-0. Are you sure of these impediments are valid? E.g., maybe they're outdated sidequests?
-
-1. ➖ Challenges: What didn’t go well? ⚠️
-2. How can I improve to mitigate bad weeks?"
-                                           (format "[[%s][Open Sprint Doc 🤔 ]] — ensure each item above is listed and assigned!\n\n"
-                                                   my\sprint-doc-url))))
-
-
-    (defun my/weekly-review--insert-planned (ticket-data &optional done-ids)
-      "Insert the Planned section from TICKET-DATA plist.
-Renders TODO-status tickets from clock data and Jira.  DONE-IDS is
-the list of Jira IDs already resolved this week — those are shown
-in ✅ Completed and suppressed here to avoid double-listing."
-      (my/org-insert-heading :uncle "📆 Planned" :DESCRIPTION "Aim for ~3 Jiras, since rework requires time!")
-      (insert "\n # *Tasks marked Urgent from Jira.*\n")
-      (let ((pn 0))
-        (dolist (entry (:todo-clocked ticket-data))
-          (let* ((ticket (car entry))
-                 (title (or (org-agenda-gerrit--get-jira-title ticket)
-                            ('heading (cdr entry)))))
-            (unless (member ticket done-ids)
-              (insert (format "%d. %s %s\n"
-                              (cl-incf pn)
-                              (if ticket
-                                  (org-agenda-gerrit--format-jira-link ticket)
-                                "")
-                              (or title "")))
-              (when ticket
-                (my/weekly-review--insert-action-hint ticket)))))
-        (let ((counter (cons pn nil))
-              (extra (--filter (not (member (:jira it) done-ids))
-                               (:extra-todo ticket-data))))
-          (my/weekly-review--insert-numbered-items extra counter)
-          (setq pn (car counter)))
-
-        (my/org-insert-heading :child "Notes \t\t\t:private:"
-                               :body "1. 🔀 What will I focus on this week?
-2. What $10k tasks do I want done? Why or why not?
-3. 😟 Anything I'm worried about, concerned about, or uneasy with? Surface it now --- this is the time.
-
-")
-        (insert "\n*What's my manager interested in for this sprint?* ")
-        (insert (format "[[%s][Open Sprint Doc 🤔 ]]" my\sprint-doc-url))
-
-        (insert (format "\n*Tickets I reported (personal interest):* [[%s][Open in Jira 🎯]]\n"
-                        my\jira-reported-by-me-url))
-
-        (insert "\n*WIP agenda items — open Gerrit changes I should resume.*\n")
-        (let ((counter (cons pn nil)))
-          (my/weekly-review--insert-numbered-items
-           (when-let* ((items (:items org-agenda-gerrit-data)))
-             (--filter (and (eq 'wip (:status it))
-                            (not (member (:jira it) done-ids)))
-                       items))
-           counter)
-          (setq pn (car counter)))
-        (when (= pn 0)
-          (insert "- /(edit as needed)/\n")))
-      (insert "- \n")
-      )
-
-
-    (defun my/weekly-review--insert-promise-checklist ()
-      "Insert the final edit/publish checklist for the Weekly Promise.
-Step 2 offers an advisory dry-run of `my/validate-week' — pressing
-Publish re-runs it as a hard guard, so the dry-run is purely a
-convenience for catching un-schedulable weeks while still editing."
-      (my/org-insert-heading :aunt "Wrap-up \t\t\t :private: "
-                             :body (lf-string "
-
-       1. Edit the sections above
-       2. [[elisp:(my/validate-week)][🧪 Validate the week — dry-run]]
-       3. [[elisp:(my/weekly-review--publish-promise)][📤 Publish to #standups]]
-       4. Press “C-x C-s” then “C-x g” and if that looks good, commit!
-       5. Press “C-c C-c” to conclude this capture!
-")))
-
-    (defun my/weekly-review--insert-weekly-promise ()
-      "Insert the Weekly Promise section: Completed, In Progress, Planned, Impediments.
-Sections draw from two overlapping sources, both rooted in the
-`org-agenda-gerrit-data' cache which `ensure-full-fetch' populates
-asynchronously at capture start.  We spin-wait on the fetch HERE,
-before any section runs — previously `insert-completed' ran first
-with a possibly-empty cache, silently falling back to git-log and
-leaking please-review / my-needing-action tickets into Completed
-(see https://… 2026-04-27 post-mortem)."
-
-      (my/org-insert-heading :sibling "Monday Standup"
-                             :DESCRIPTION "This will be automatically copy-pasted to '* Standups' upon publish."
-                             :body "1. ? \n2. ? \n3. ?
-
-\n/Below is a progress report since last week and what I intend to do this week./")
-      ;; Spin-wait for the async Gerrit/Jira fetch BEFORE any section
-      ;; runs.  `week-ticket-data' owns the wait; we call it first so
-      ;; `insert-completed' sees a populated cache and the git-log
-      ;; fallback in `my/progress-pulse--ticket-status' is never hit.
-      (let* ((ticket-data (my/weekly-review--week-ticket-data))
-             (done-ids (my/weekly-review--done-jira-ids))
-             ;; In Progress excludes Impediments (please-review) AND
-             ;; anything Jira already marked Done.
-             (blocked-ids
-              (append done-ids
-                      (when-let* ((items (:items org-agenda-gerrit-data)))
-                        (mapcar #'work-item-jira
-                                (--filter (eq 'please-review (:status it))
-                                          items))))))
-        (my/weekly-review--insert-completed)
-        (my/weekly-review--insert-in-progress ticket-data blocked-ids)
-        (my/weekly-review--insert-impediments done-ids)
-        (my/weekly-review--insert-planned ticket-data done-ids))
-      (my/weekly-review--insert-promise-checklist))
-
-
-    (defun my/weekly-review--insert-l5-check ()
-      "Insert the L5 senior-engineer competency self-check."
-      ;; ─── All phases: L5 Competency check ───────────────────────────
-      ;; "Am I operating at L5?" — a gentle, structured self-check.
-      (my/org-insert-heading :child "Am I growing as a senior engineer, L5? \t\t\t:private:"
-                             :body "
-1. 🏗️ *Ownership*: Did I take responsibility for something beyond
-my immediate task? (unowned work, tech debt, test gaps, a
-design doc, a code review for someone outside my team)
-
-
-2. 🧑‍🏫 *Collaboration*: Did I help another engineer learn something,
-or unblock them? (pairing, review feedback, a Slack explanation)
-
-
-3. 📐 *Scope*: Am I independently driving a project or feature
-through its full lifecycle? (design → implement → test → ship) \n"))
-
-
-    (defun my/weekly-review--insert-random-reflection ()
-      "Phase 2+: insert a randomly chosen reflection question."
-      (when (>= (my/weekly-review-phase) 2)
-        (insert "\n + [ ] "
-                (seq-random-elt
-                 '(
-                   "😄 What was the most enjoyable work activity of the last week?"
-                   "🤦‍♂️ What were some frustrating or boring moments you had? How can you avoid that going forward?"
-                   "🔧 Adjustments: What to stop? What to start? What to continue?"
-                   "🟢 What should I continue doing?"
-                   "🔴 What should I stop or change?"
-                   "🧪 What’s one small experiment to try next week?"
-                   "😁 What are your biggest and most exciting challenges for the week to come?
-              What do you need to get there?"
-                   "💭 Thoughts for the week to come: What are you thinking about for next week?"
-                   "🖼️ Memories of the Amazing, Interesting and Unique:
-Share a photo, quote, line, or something from the
-previous week."
-                   "🎯 Did you accomplish your goals? Which ones and how
-did it go? Share your goal tracking and record you
-progress"
-                   "🐾 How did I feel this week overall?"
-                   "🕰️ Was my time aligned with my goals?"
-                   "👀 What distracted me?"
-                   "🎇 What energized me?"
-                   "📚 What did I learn?"
-                   "🪨 What are my biggest challenges (or "boulders")
-for the week to come? Think about which tasks will
-have the highest value in me reaching my potential
-and being successful.")))))
-
-    (defun my/weekly-review--insert-archive ()
-      "Insert the archive-completed-tasks checklist."
-      ;; ─── All phases: Archive as closure ────────────────────────────
-      ;; Archiving DONE tasks is a small ritual of /completion/. The task
-      ;; moves from "active" to "history." Your task list gets shorter.
-      ;; You can /see/ progress because the list shrinks. The problem
-      ;; isn’t productivity — it’s that you never close the loop.
-      (my/org-insert-heading
-       :sibling "Archive completed and cancelled tasks \t\t\t :private:"
-       :WHY "/Archiving is an act of closure. It says: this is finished./ /A clean task list is a calm mind./"
-       :body "1. Look through the ~:LOG:~ for useful information to file away into my References.
-- If there’s useful info, capture it with ~C-c C-c~, then archive the original tree for clocking purposes.
-- If clocking purposes do not matter, say for personal or trivial tasks, then just delete the tree.
-
-[[elisp:(org-ql-search org-agenda-files '(and (done) (not (tags \"Top\")) (closed :to (-
-(calendar-day-of-week (calendar-current-date))))))][📜 Items to review: Mine for useful info then archieve or delete. ☑️]]
-"))
-
-    (defun my/weekly-review--insert-forward-planning ()
-      "Phase 3: insert forward planning, commit, and happiness sections."
-      (when (>= (my/weekly-review-phase) 3)
-        (insert "
-,***** Looking forward to next week ---/mentally try to see where I should be going/
-
-,****** TODO Prioritize and schedule!    [0%]
-
-0. [ ] For the Waiting list, have others completed their tasks?
-
-- Agenda view: The list of to-do or waiting tasks without SCHEDULED or DEADLINE
-
-
-1. [ ] *Check Calendar*. Look at company calendar for the upcoming 2 weeks;
-add items to your todo list if needed.
-
-2. [ ] Find relevant tasks: What are my sprint goals and quarterly goals?
-- What is assigned to me in Jira /for this sprint/?
-- Any upcoming deadlines?
-- Look at your Someday/Maybe list to see if there’s anything worth doing.
-- get an overview about what you want to achieve in near future: your time
-and energy are finite, tasks are not
-- /Getting a sight of the forest can be very energizing and inspiring too,
-while the endless trees can feel overwhelming or pointless./
-- Relook some of the more recently processed tasks. Task priorities may change
-as time progresses, and it is possible that with a huge onslaught of new
-tasks, some important, older tasks may be left incubating. It’s also possible
-that some tasks are no longer necessary.
-
-
-3. [ ] Assign a [[https://radreads.co/10k-work/][dollar value]] to your work: $10 (low skill, not important), $100, $1k, and $10k (high skill, prized effort).
-
-The Zen To Done system recommends scheduling your Most Important Tasks ($10k)
-on your calendar each week so that by the end of the week you have completed
-something of significance. It ensures that the more important things get
-done.
-
-
-4. [ ] To ensure the week is doable, add efforts to tasks for the week
-then ensure the effort estimate is actually realistic. Also check each
-day and ensure it’s realistic!
-
-- [ ] Look at daily agenda view for the next week and make sure it’d doable and not
-overloaded! I don’t want to keep pushing things since my days are unrealistic!
-
-
-5. [ ] Decide your tasks for the week and time block your calendar.
-
-,*Focus on important tasks! Not low priority no-one-cares 'fun' efforts!*
-
-,*Embrace trade-offs.* You can’t do it all. Realize that when you’re
-choosing to do one task, you’re saying `no` to many other tasks. And
-                that’s a good thing
-
-Finally, schedule time on your calendar to work on your tasks. This is
-called [[https://dansilvestre.com/time-blocking/][time blocking]]. Set alerts for critical tasks.
-- Look at all items with a deadline in the next month:
-Are they realistically broken down into doable tasks and scheduled?
-
-
-6. [ ] Study the next week’s agenda: look at any important scheduled tasks or
-deadlines, and decide whether any preparatory work will need to be done.
-
-
-/By [[https://dansilvestre.com/weekly-planning/][planning your week]] in advance, you prevent distractions from ruining your
-day. You remain focused on your most important tasks./
-
-,****** TODO ⟨4⟩ Commit planning    [0%]
-
-+ [ ] ⁉️ [[elisp:(shell-command-to-string \"git add .; git commit -m 'End Weekly Review'\")][Click to commit all the changes /after/ the review]]
-
-,****** TODO Am I getting happier? [0%]
-
-")
-        (-let [start (point)]
-          (insert (my/get-table-of-daily-scores-for-last-week))
-          (center-region start (point)))
-        (insert "\n" (my/percentage-of-life-spent) "\n")))
-
-    (defun my/weekly-review--wrap-up ()
-      "Finalise the review: update statistics cookies, increment counter, celebrate."
-      (org-update-statistics-cookies 'all)
-      (insert "\nSay, \"Today, my purpose was to have fun and do a good job at work! I did it! (｡◕‿◕｡)\"")
-      (my/weekly-review--increment-counter)
-      (message "Review ♯%d complete! (Phase %d) 🎉 To journal is to live!"
-               my/weekly-review-count (my/weekly-review-phase)))
-
-    ;; =======================================================================
-    ;; Weekly Review -- capture template (the readable orchestration)
-    ;; =======================================================================
-
-    ;; "r"eview for the "w"eek
-    ;;
-    ;; Reflect on what went well and what could have gone better. Update your
-    ;; to-do and projects list. Remove unimportant tasks and update your
-    ;; calendar with any new relevant information.
-    ;;
-    ;; The weekly review is the planning counterpart to the daily
-    ;; agenda's action orientation.  The daily view shows only
-    ;; reviews-needed and my-needing-action — "what must I do today?"
-    ;; Everything else surfaces here: WIP, please-review, todo,
-    ;; assigned, jira-active.  This is where we assess priorities,
-    ;; identify impediments, and plan the week ahead.
-    ;;
-    ;; `my/weekly-review--ensure-full-fetch' runs at the very start of
-    ;; the capture, setting `org-agenda-gerrit--fetch-all-p' so the async
-    ;; coordinator includes the Jira queries that the daily fetch
-    ;; skips.  By the time we reach the Weekly Promise section, the
-    ;; full cache is ready.
-    ;;
-    ;; Outstanding reviews belong here — not in daily standups.
-    ;; Including them in the standup pings reviewers every day, which
-    ;; trains them to tune it out, and clutters the standup with items
-    ;; that aren't "what I did / what I'll do / what's blocking me."
-    ;; Surfacing them once a week — at the start of the week — gives
-    ;; reviewers a clean planning signal: "these changes need your
-    ;; attention this week."  One well-timed ping is worth more than
-    ;; five daily nags, and it frames the ask as collaborative
-    ;; ("unblock me so we both make progress") rather than nagging.
-    ;;
-    ;; Why not automate posting via a Slack webhook?  Webhooks don't
-    ;; honour Slack markdown — bold, links, and bullet lists render as
-    ;; raw text — and `<@UXXXX>` @-mentions in webhook payloads don't
-    ;; produce real notifications.  The result is ugly and silent.
-    ;; Manual copy-paste into the Slack compose box is the only way to
-    ;; get proper formatting and working @-mentions.
-    (bind-key*
-     "C-c r w"
-     (def-capture "🔄 Weekly Review 😊"
-                  "🌿 Reviews 🌱"
-                  ;; tldr on "ts.el":
-                  ;; Today           = (ts-format) ;; ⇒ "2025-05-26 16:46:52 -0400"
-                  ;; Today + 10years = (ts-format (ts-adjust 'year 10 (ts-now)))
-                  ;; Day of the week 2 days ago = (ts-day-name (ts-dec 'day 2 (ts-now))) ;; ⇒ "Saturday"
-                  ;; "What day was 2 days ago, Saturday? What day will it be in 10 years and 3 months?"
-                  ;; See https://github.com/alphapapa/ts.el, which has excellent examples.
-                  ;; 😲 Nice human formatting functions too!
-                  (my/weekly-review--heading) ;; ⟵ This first argument is a template STRING!
-                  ;; Kick off a full Gerrit/Jira re-fetch early — the
-                  ;; weekly review needs `assigned' and `jira-active'
-                  ;; which the daily fetch skips.  By the time we reach
-                  ;; `insert-weekly-promise', the async fetch is usually
-                  ;; done (life scores + social reminder buy us time).
-                  (my/weekly-review--ensure-full-fetch)
-                  (my/weekly-review--insert-life-scores)
-                  (end-of-buffer)
-                  ;; Start with something light — post to #social before
-                  ;; diving into the heavier reflection sections.
-                  (fortune-of-the-day-insert-social-reminder)
-                  (my/weekly-review--insert-commit-lint)
-                  (my/weekly-review--insert-l5-check)
-                  (my/weekly-review--insert-weekly-promise)
-                  (my/weekly-review--insert-random-reflection)
-                  (my/weekly-review--insert-forward-planning)
-                  (my/weekly-review--wrap-up)
-                  (beginning-of-buffer)
-                  ;; See only overview
-                  (org-cycle)
-                  (org-cycle)))
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-    ;; Looping through Org headlines; i.e., iterating over my notes
-    ;;
-    ;; I got a lot of Org-Mode headings and I want to modify their properties (add,
-    ;; remove, edit). Is there a function to do the same modifications on each
-    ;; heading?
-    ;;
-    ;; \=>
-    ;;
-    ;; Adds an Edited_Date property to org headings matching the given condition.
-    ;; Alternatively one could use `org-map-entries’, however the filtering syntax is less than ideal.
-    (when nil
-
-      ;; Do a modification
-      (org-ql-query
-        ;; Called with point at the start of each note (ie Org headline).
-        ;; SELECT is a function which is called on each matching entry with point at the beginning of its heading.
-        :select (lambda () (org-set-property "Edited_Date" (ts-format)))
-        :from org-agenda-files
-        ;; Daily Reviews Created in Last Week
-        :where   '(and (tags "Daily") (tags "Review") (ts :from -5)))
-
-      ;; See the changes.
-      (org-ql-search org-agenda-files '(and (tags "Daily") (tags "Review") (ts :from -5)))
-
-      ;; The org-ql-query function iterates through all the headings meeting the WHERE criteria in the determined FROM scope, and then calls the specified function SELECT function at each of those headings.
-
-      ;; The SELECT function accepts no arguments and is called at the beginning of each Org heading.
-      ;; If the optional WHERE argument is present, the headings will first be filtered based on it and then the SELECT will be called on only those.
-
-      ;; Get all titles
-      (org-ql-query
-        ;; :select (lambda () (thing-at-point 'line)) ;; Also, OK.
-        :select (lambda () (org-get-heading 'no-tags 'no-todo))
-        :from org-agenda-files)
-
-      )
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-    (defun my/get-table-of-daily-scores-for-last-week ()
-      (thread-last
-        (org-ql-query
-          ;; Called with point at the start of each note (ie Org headline).
-          :select (lambda ()
-                    (list
-                     (ts-format "%A %Y-%m-%d" (ts-parse-org (org-entry-get nil "CREATED")))
-                     (org-entry-get nil "DailyScore")))
-          :from org-agenda-files
-          ;; Daily Reviews Created in Last Week
-          :where   '(and (tags "Daily") (tags "Review") (ts :from -5)))
-        (cons '("Date" "Daily Score"))
-        my/pp-list-of-lists-as-table
-        (concat "Daily Scores for last week \n\n")))
-
-
-    (defun my/pp-list-of-lists-as-table (lol &optional justify min-cell-width columns)
-      "Convert a list of lists to a pretty `table.el’ table, editable with ⌘-e."
-      (let ((buf (get-buffer-create "*org-tb*")))
-        (with-current-buffer buf
-          (erase-buffer)
-          (mapcar (lambda (x)
-                    (mapcar (lambda (y) (insert (format "%s&" y))) x)(insert "\n")) lol)
-          (table-capture 1 (point-max) "&" "\n" justify min-cell-width columns)
-          (buffer-substring-no-properties (point-min) (point-max)))))
-    ;; 
-    ;; (my/pp-list-of-lists-as-table '((Abc Def "xyz") (1 1 X1) (2 4 X2) (3 9 X3) (4 16 X4)))
-    ;; 
-
-    ) ;; End 😴 — deferred weekly review keybinding and helpers
-#+end_src
+See WR.org
 
 *** M-x org-lint
 :PROPERTIES:
@@ -20497,16 +19228,19 @@ CLOCK: [2025-04-12 Sat 14:38]--[2025-04-12 Sat 14:38] =>  0:00
 :END:
 
 #+begin_src emacs-lisp
+;; NOTE: `org-capture-mode' is defined in org-capture.el and is unbound until
+;; that library loads. Use `bound-and-true-p' so we don't crash on a pristine
+;; Emacs where the user clocks in before ever invoking capture.
 (add-hook 'org-clock-in-hook
           (defun my/say-bismillah-on-clock-in ()
-            (unless org-capture-mode
+            (unless (bound-and-true-p org-capture-mode)
               (alert " \nI begin this task in the name of God, the most gracious, the most merciful.\n\nGod please bless the task I'm undertaking."
                      :title "Bismi Allah ar-rahaman ar-raheem")
               (async-shell-command "say \"I begin this task in the name of God, the most gracious, the most merciful\""))))
 
 (add-hook 'org-clock-out-hook
           (defun my/say-alhamudlilah-on-clock-out ()
-            (unless org-capture-mode
+            (unless (bound-and-true-p org-capture-mode)
               (async-shell-command "say \"Alhamudllah; praise be to God who has blessed me\""))))
 #+end_src
 
@@ -21186,7 +19920,7 @@ to open a structured buffer showing every Jira ticket clocked today, with
 clock context for each.  Write a comment under each ticket, then press
 =C-c C-c= to publish them all to Jira in one go.
 
-The workhorse, =my/jira-tickets-clocked-in-range=, is also reused
+The workhorse, =wr--jira-tickets-clocked-in-range=, is also reused
 by the Weekly Review.  Its per-ticket alist carries the =Effort=
 property read from the Jira ancestor heading, so the weekly review
 can render clocked vs. estimated without a second pass through the
@@ -21197,82 +19931,16 @@ rather than from =:Task:= descendants.
 **** Implementation
 
 #+begin_src emacs-lisp :tangle init.el
-(defun my/jira-tickets-clocked-in-range (start-date end-date)
-  "Return alist of (TICKET . ((heading . STR) (minutes . N)
- (effort-minutes . M) (entries . LINES))).
-Scans `org-default-notes-file' for CLOCK entries whose date falls
-between START-DATE and END-DATE (inclusive, both \"YYYY-MM-DD\"
-strings).  Groups by Jira ticket ID extracted from ancestor
-headings using `my\\jira-project-prefixes'.
-
-`effort-minutes' is the `Effort' property on the Jira ancestor
-heading itself — the ticket-level estimate — parsed as minutes
-via `my/standup-from-schedule--effort-total-mins'.  Effort on
-`:Task:'-tagged descendants is deliberately ignored here: those
-per-day scaffolds exist for daily timeboxing, not for the
-weekly estimate-vs-actual comparison.  Zero when no Effort
-property is set.
-
-ISO date strings compare lexicographically, so a simple
-`string<' / `string=' pair gives correct date ordering."
-  (let* ((prefix-alt (mapconcat #'identity my\jira-project-prefixes "\\|"))
-         (jira-re (format "\\(%s\\)-[0-9]+" prefix-alt))
-         ;; Match any CLOCK line and capture its date.
-         (clock-re "CLOCK: \\[\\([0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\)")
-         result)
-    (with-current-buffer (find-file-noselect org-default-notes-file)
-      (org-with-wide-buffer
-       (goto-char (point-min))
-       (while (re-search-forward clock-re nil t)
-         (let ((date (match-string 1)))
-           (when (and (not (string< date start-date))
-                      (not (string< end-date date)))
-             ;; Grab the clock line before moving to the heading.
-             (let ((clock-line (string-trim
-                                (buffer-substring-no-properties
-                                 (line-beginning-position)
-                                 (line-end-position)))))
-               (save-excursion
-                 (org-back-to-heading t)
-                 (let ((heading (org-get-heading t t t t))
-                       ticket)
-                   ;; Walk up ancestor headings until we find a Jira ID.
-                   (while (and (not (string-match jira-re heading))
-                               (org-up-heading-safe))
-                     (setq heading (org-get-heading t t t t)))
-                   (when (string-match jira-re heading)
-                     (setq ticket (match-string 0 heading))
-                     (let* ((minutes
-                             (if (string-match "=> +\\([0-9]+\\):\\([0-9]+\\)" clock-line)
-                                 (+ (* 60 (string-to-number (match-string 1 clock-line)))
-                                    (string-to-number (match-string 2 clock-line)))
-                               0))
-                            (existing (assoc ticket result)))
-                       (if existing
-                           (progn
-                             (cl-incf ('minutes (cdr existing)) minutes)
-                             (push clock-line ('entries (cdr existing))))
-                         ;; First encounter: read ticket-level Effort
-                         ;; from the Jira ancestor heading (point is
-                         ;; already there after the ancestor-walk above).
-                         (let* ((effort-str (org-entry-get nil "Effort"))
-                                (effort-minutes
-                                 (or (and effort-str
-                                          (my/standup-from-schedule--effort-total-mins
-                                           (list (list heading effort-str))))
-                                     0)))
-                           (push (cons ticket
-                                       `((heading . ,heading)
-                                         (minutes . ,minutes)
-                                         (effort-minutes . ,effort-minutes)
-                                         (entries . (,clock-line))))
-                                 result)))))))))))))
-    (nreverse result)))
+;; `wr--jira-tickets-clocked-in-range' and its helpers moved to WR.org (renamed to the wr-/wr--
+;; scheme): they are weekly-review machinery.  Shared helpers they
+;; lean on (standup-from-schedule--*) stay here; init.el commands that
+;; still use them (end-of-day, C-c r p moved too) call into wr.el,
+;; which loads at startup via (org-babel-load-file "WR.org").
 
 (defun my/jira-tickets-clocked-today ()
-  "Return today's Jira ticket clock data.  See `my/jira-tickets-clocked-in-range'."
+  "Return today's Jira ticket clock data.  See `wr--jira-tickets-clocked-in-range'."
   (let ((today (format-time-string "%Y-%m-%d")))
-    (my/jira-tickets-clocked-in-range today today)))
+    (wr--jira-tickets-clocked-in-range today today)))
 
 (define-minor-mode my/end-of-day-publish-mode
   "Ephemeral minor mode active only in the *End-of-Day Comments* buffer.
@@ -21538,183 +20206,11 @@ The tooling below automates the “push” reporting mechanism:
 #+begin_src emacs-lisp :tangle init.el
 ;; ——— Persistent state ———————————————————————————————————————————
 
-(defvar my/progress-pulse-last-shared nil
-  "Timestamp (as from `current-time') of the last progress-pulse share.
-Loaded from and saved to `my/progress-pulse--timestamp-file'.")
-
-(defconst my/progress-pulse--timestamp-file
-  (expand-file-name ".progress-pulse-timestamp" user-emacs-directory)
-  "Dot-file storing the epoch of the last progress-pulse share.")
-
-(defun my/progress-pulse--load-timestamp ()
-  "Load the last-shared timestamp from disk, or nil if absent."
-  (when (file-exists-p my/progress-pulse--timestamp-file)
-    (condition-case nil
-        (let ((epoch (string-to-number
-                      (with-temp-buffer
-                        (insert-file-contents my/progress-pulse--timestamp-file)
-                        (string-trim (buffer-string))))))
-          (when (> epoch 0)
-            (setq my/progress-pulse-last-shared
-                  (seconds-to-time epoch))))
-      (error nil))))
-
-(defun my/progress-pulse--save-timestamp ()
-  "Persist the current time as the last-shared timestamp."
-  (setq my/progress-pulse-last-shared (current-time))
-  (with-temp-file my/progress-pulse--timestamp-file
-    (insert (number-to-string (floor (float-time my/progress-pulse-last-shared))))))
-
-;; Load on startup so the standup nudge has data.
-(my/progress-pulse--load-timestamp)
-
-;; ——— Status lookup ——————————————————————————————————————————————
-
-(defun my/progress-pulse--ticket-status (ticket)
-  "Return a display string for TICKET's Gerrit status.
-Cross-references `org-agenda-gerrit-data' for open changes, then
-falls back to git log: tickets with commits are MERGED, tickets
-with neither open changes nor commits are CLOCKED (e.g., syncs,
-meetings, umbrella epics)."
-  (if-let* ((items (:items org-agenda-gerrit-data))
-            (item (--first (equal ticket (:jira it)) items)))
-      (pcase (:status item)
-        ('wip             "IN PROGRESS")
-        ('please-review   "IN REVIEW")
-        ('reviews-needed  "REVIEWS NEEDED")
-        ('my-needing-action "NEEDS ACTION")
-        ('todo            "TODO")
-        ('assigned        "ASSIGNED")
-        ('jira-active     "JIRA ACTIVE")
-        (_                "OPEN"))
-    ;; No open Gerrit change — check git log for actual commits.
-    (if (and ticket
-             (not (string-empty-p
-                   (string-trim
-                    (shell-command-to-string
-                     (format "git -C %s log --author=\"Musa\" --since=\"14 days ago\" --format=\"%%h\" --no-merges --grep=%s"
-                             (shell-quote-argument (expand-file-name my\work-dir))
-                             (shell-quote-argument ticket)))))))
-        "MERGED"
-      "CLOCKED")))
-
-;; ——— Core command ———————————————————————————————————————————————
-
-(defun my/progress-pulse (&optional days)
-  "Generate a progress summary for the past DAYS days (default 7).
-Shows tickets worked on with time, title, and Gerrit status.
-Offers one-click copy-as-slack / copy-as-confluence / mark-shared."
-  (interactive "P")
-  (let* ((n (or days 7))
-         (end-date (format-time-string "%Y-%m-%d"))
-         (start-date (format-time-string
-                      "%Y-%m-%d"
-                      (time-subtract (current-time)
-                                     (days-to-time n))))
-         (tickets (my/jira-tickets-clocked-in-range start-date end-date)))
-    (if (null tickets)
-        (message "No Jira tickets clocked in the past %d days." n)
-      ;; Batch-fetch titles.
-      (org-agenda-gerrit--fetch-jira-titles (mapcar #'car tickets))
-      (let ((buf (get-buffer-create "*Progress Pulse*"))
-            (total-minutes 0))
-        (switch-to-buffer buf)
-        (erase-buffer)
-        (org-mode)
-        ;; Header
-        (insert (format "* Progress Pulse -- %s to %s\n\n" start-date end-date))
-        ;; Ticket table
-        (insert "** Tickets worked on\n\n")
-        (dolist (entry tickets)
-          (let* ((ticket (car entry))
-                 (info (cdr entry))
-                 (title (or (org-agenda-gerrit--get-jira-title ticket)
-                            ('heading info)))
-                 (minutes ('minutes info))
-                 (hours (/ minutes 60))
-                 (mins (% minutes 60))
-                 (status (my/progress-pulse--ticket-status ticket)))
-            (cl-incf total-minutes minutes)
-            (insert (format "- *%s* %s -- %s (%dh %02dm)\n"
-                            ticket title status hours mins))))
-        ;; Total
-        (insert (format "\nTotal: %dh %02dm across %d tickets\n"
-                        (/ total-minutes 60)
-                        (% total-minutes 60)
-                        (length tickets)))
-        ;; Review activity (count items where we are reviewer, not author)
-        (when-let* ((items (:items org-agenda-gerrit-data))
-                    (reviews (--filter
-                              (eq 'reviews-needed (:status it))
-                              items)))
-          (insert (format "\n** Review queue: %d changes awaiting my review\n"
-                          (length reviews))))
-        ;; Action links
-        (insert "\n** Actions\n\n")
-        (insert "[[elisp:(progn (mark-whole-buffer) (my/copy-as-slack) (deactivate-mark))][Copy as Slack]]")
-        (insert "  |  ")
-        (insert "[[elisp:(progn (mark-whole-buffer) (my/copy-as-confluence) (deactivate-mark))][Copy as Confluence]]")
-        (insert "  |  ")
-        (insert "[[elisp:(progn (my/progress-pulse--save-timestamp) (message \"Marked as shared.\"))][Mark as shared]]")
-        (insert "\n")
-        ;; Position at top
-        (goto-char (point-min))))))
-
-;; ——— Monday standup: please-review items ————————————————————————
-
-(defun my/standup--insert-review-items (marker)
-  "Insert please-review work items at MARKER in the standup buffer.
-Highlights stale items (>5 days old) so they're front-of-mind
-during the Monday standup after the weekly review."
-  (when-let* ((items (:items org-agenda-gerrit-data))
-              (please-review (--filter
-                              (eq 'please-review (:status it))
-                              items)))
-    (let ((sorted (--sort
-                   (< (or (:age it) most-positive-fixnum)
-                      (or (:age other) most-positive-fixnum))
-                   please-review)))
-      (save-excursion
-        (with-current-buffer (marker-buffer marker)
-          (org-with-wide-buffer
-           (goto-char marker)
-           (insert "*Outstanding reviews (poke these people!):*\n")
-           (dolist (item sorted)
-             (let* ((age-str (work-item--format-age (:age item)))
-                    (stale (and (:age item)
-                                (> (- (float-time) (:age item))
-                                   (* 5 86400))))
-                    (prefix (if stale "🔴 " "- "))
-                    (line (work-item-to-string item)))
-               (insert (format "%s%s\n" prefix line))))
-           (insert "\n")))))))
-
-;; ——— Standup nudge ——————————————————————————————————————————————
-
-(defun my/progress-pulse--maybe-remind ()
-  "Show a macOS dialog if progress has not been shared in >4 days.
-Called after the agenda opens during `my/standup'."
-  (when (eq system-type 'darwin)
-    (let* ((last (or my/progress-pulse-last-shared '(0 0 0 0)))
-           (elapsed-days (/ (float-time (time-subtract (current-time) last))
-                            86400.0)))
-      (when (> elapsed-days 4)
-        (non-blocking-message-box
-         :title "Progress Visibility"
-         :content (format "Last sprint-doc update: %d days ago.\nRun C-c r p to generate a progress pulse."
-                          (floor elapsed-days))
-         :buttons '(:OK nil))))))
-
-;; ——— Enhanced end-of-day ————————————————————————————————————————
-
-;; my/end-of-day is now a thin alias — the progress pulse is a
-;; separate command (C-c r p), not mixed into the Jira comment flow.
-(defalias 'my/end-of-day #'my/end-of-day-jira-comments
-  "End-of-day ritual: write and publish Jira comments for today's tickets.")
-
-;; ——— Keybindings ————————————————————————————————————————————————
-
-(bind-key* "C-c r p" #'my/progress-pulse)
+;; `wr-progress-pulse' and its helpers moved to WR.org (renamed to the wr-/wr--
+;; scheme): they are weekly-review machinery.  Shared helpers they
+;; lean on (standup-from-schedule--*) stay here; init.el commands that
+;; still use them (end-of-day, C-c r p moved too) call into wr.el,
+;; which loads at startup via (org-babel-load-file "WR.org").
 ;; Repurpose C-c r d: the enhanced end-of-day wraps the original
 ;; Jira commenting ritual with a Slack-ready summary appended.
 (bind-key* "C-c r d" #'my/end-of-day)
@@ -21808,7 +20304,10 @@ With prefix arg, offer recently clocked tasks for selection."
 
 #+begin_src emacs-lisp :tangle init-test.el
 (deforgtest "C-c SPC jumps to clocked task" [config-smoke]
-  (require 'org-capture) ;; my/say-bismillah-on-clock-in checks org-capture-mode
+  ;; my/say-bismillah-on-clock-in uses (bound-and-true-p org-capture-mode), so
+  ;; requiring org-capture up front is no longer necessary — keeping this line
+  ;; around only to make explicit that the hook tolerates either state.
+  (require 'org-capture)
   (insert "* TODO Clocked task\n")
   (goto-char (point-min))
   (org-clock-in)
@@ -21914,7 +20413,8 @@ I can have that info be shown to be in the minibuffer
 when I'm on the #+begin_src/#+end_src lines by doing
 
 #+begin_src emacs-lisp :tangle init.el
-(url-copy-file "https://git.sr.ht/~bzg/org-contrib/blob/master/lisp/org-eldoc.el" "~/.emacs.d/elpa/org-eldoc.el" :ok-if-already-exists)
+(unless (file-exists-p "~/.emacs.d/elpa/org-eldoc.el")
+  (url-copy-file "https://git.sr.ht/~bzg/org-contrib/blob/master/lisp/org-eldoc.el" "~/.emacs.d/elpa/org-eldoc.el"))
 (load-file "~/.emacs.d/elpa/org-eldoc.el")
 (use-package eldoc-box)
 ;; NB: 'eldoc-mode (no arg) toggles — and global-eldoc-mode already
@@ -22409,7 +20909,7 @@ org-agenda-custom-commands
                        (org-agenda-overriding-header "\n Upcoming deadlines\n"))))))
 #+end_src
 
-* Claude Code in Emacs via agent-shell
+* COMMENT Claude Code in Emacs via agent-shell
 *** Install
 #+begin_src emacs-lisp
 ;; M-x agent-shell: Chat with Claude Code inside an Emacs buffer.
