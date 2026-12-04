@@ -6958,7 +6958,14 @@ reindents after every change, making it more reliable than electric-indent-mode.
 #+BEGIN_SRC emacs-lisp
 ;; Always stay indented: Automatically have blocks reindented after every change.
 (use-package aggressive-indent
-  :hook (after-init . global-aggressive-indent-mode))
+  :hook (after-init . global-aggressive-indent-mode)
+  :config
+  ;; Each tracked change (re)arms a *repeating* idle timer, cancelled only by a buffer-local kill-buffer-hook.
+  ;; Hidden buffers ---say, an export's temp buffer per src block--- die with hooks inhibited, so the timer
+  ;; outlives its buffer forever, and each new idle timer costs a sorted insert: exports slowed with every run.
+  (define-advice aggressive-indent--keep-track-of-changes (:before-while (&rest _) skip-hidden-buffers)
+    "Returns whether to track this change: never in a hidden buffer, whose name starts with a space."
+    (not (string-prefix-p " " (buffer-name)))))
 
 ;; Use 4 spaces in places of tabs when indenting.
 (setq-default indent-tabs-mode nil)
