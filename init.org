@@ -2220,13 +2220,16 @@ user interface.
          (corfu-history-mode . savehist-mode)))
 
 
+;; Completion At Point Extensions (This is the “.” key mentioned above.)
+;; Load it once, here: inside the hook below, use-package would run (and announce
+;; “Loading package cape”) for every buffer ---htmlize alone makes one per exported src block.
+(use-package cape)
+
 ;; Add CAPFs to buffers where you want them
 (add-hook 'prog-mode-hook  #'my/extra-completion-candidates)
 (add-hook 'text-mode-hook  #'my/extra-completion-candidates)
 (defun my/extra-completion-candidates ()
-  "Add extra CAPFs in this buffer, after existing CAPFs."
-  ;; Completion At Point Extensions (This is the “.” key mentioned above.)
-  (use-package cape)
+  "Adds extra CAPFs in this buffer, after existing CAPFs."
   ;; Append, don’t clobber. Order matters: first CAPF that returns wins; and the later Capfs may not get a chance to run.
   ;;
   (setq-local completion-at-point-functions
