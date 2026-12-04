@@ -7130,8 +7130,9 @@ We can use ~M-x lsp-execute-code-action~ to get a list of actions that can be pe
 :END:
 In the modeline, show the name of the function we're currently writing.
 #+BEGIN_SRC emacs-lisp
-(add-hook 'prog-mode-hook #'which-function-mode)
-(add-hook 'org-mode-hook  #'which-function-mode)
+;; A global mode, so enable it once: enabling it from a mode hook re-runs imenu over *every*
+;; buffer, per new buffer ---e.g., per src block an Org export fontifies.
+(which-function-mode 1)
 #+END_SRC
 In Org-mode, this places the current heading in the modeline.
 
